@@ -1,0 +1,37 @@
+name: jobseeker
+services:
+  jobseeker:
+    image: ghcr.io/sadensmol/jobseeker:${JOBSEEKER_IMAGE_TAG:-latest}
+    container_name: jobseeker
+    restart: unless-stopped
+    env_file: [settings.env, .env]
+    mem_limit: 512m
+    stop_grace_period: 30s
+    # The version endpoint, for the deploy check of autopilot.
+    ports: ["18110:8080"]
+    volumes:
+      - jobseeker-data:/data
+      # Logins and site sessions: a mode 700 folder on the board, never in git.
+      - ./secrets:/secrets:ro
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
+  updater:
+    image: docker:28-cli
+    container_name: jobseeker-updater
+    restart: unless-stopped
+    entrypoint: ["sh", "./updater.sh"]
+    working_dir: ${PWD}
+    environment:
+      DOCKER_CONFIG: /docker-config
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Same path inside and outside, so compose bind mounts resolve on the host.
+      - ${PWD}:${PWD}:ro
+      # The board user's ghcr.io login: the image package is private.
+      - ${HOME}/.docker:/docker-config:ro
+    logging:
+      driver: json-file
+      options: {max-size: "1m", max-file: "2"}
+volumes:
+  jobseeker-data:

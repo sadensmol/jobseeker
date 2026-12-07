@@ -1,0 +1,8 @@
+.env
+*.env
+!deploy/.env.example
+!deploy/settings.env
+secrets*
+.claude/settings.local.json
+.scratch/
+bin/

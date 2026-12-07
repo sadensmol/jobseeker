@@ -1,0 +1,11 @@
+.git
+.scratch
+.claude
+deploy
+bin
+.env
+**/.env
+*.env
+**/*.env
+secrets
+**/secrets

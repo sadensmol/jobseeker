@@ -28,5 +28,9 @@ type Upwork struct {
 }
 
 func LoadUpwork() (Upwork, error) {
-	return Upwork{}, nil
+	cfg, err := env.ParseAs[Upwork]()
+	if err != nil {
+		return Upwork{}, fmt.Errorf("cannot read the Upwork settings: %w", err)
+	}
+	return cfg, nil
 }

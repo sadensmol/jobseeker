@@ -6,7 +6,8 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=${TAG}" -o /out/jobseeker ./cmd/jobseeker
 
-FROM debian:trixie-slim
+# Upwork lets this headless browser through its bot check; Debian's chromium package is blocked.
+FROM chromedp/headless-shell:159.0.8154.59
 ARG UID=1000
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \

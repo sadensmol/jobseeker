@@ -11,30 +11,36 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-const pageTimeout = 60 * time.Second
+const (
+	pageTimeout  = 60 * time.Second
+	pollInterval = 500 * time.Millisecond
+)
 
 // pageReady is true once Upwork shows job tiles or a login link.
 const pageReady = `document.querySelector('article[data-test~="JobTile"], a[href="/ab/account-security/login"]') !== null`
 
 // Chrome is a headless browser that runs the Upwork search.
 type Chrome struct {
-	ctx context.Context
+	ctx         context.Context
+	tab         ITab
+	pageTimeout time.Duration
 }
 
-// NewChrome prepares a headless browser at execPath (empty: search PATH). The browser
-// starts on the first call and stops with the returned cancel func.
+// NewChrome prepares a headless browser at execPath (empty: search PATH), with Chrome's
+// sandbox on. The browser starts on the first call and stops with the returned cancel func.
 func NewChrome(ctx context.Context, execPath string) (*Chrome, context.CancelFunc) {
-	// the container runs as a non-root user without the namespaces the sandbox needs
-	opts := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.NoSandbox)
+	var opts []chromedp.ExecAllocatorOption
 	if execPath != "" {
 		opts = append(opts, chromedp.ExecPath(execPath))
 	}
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(ctx, opts...)
-	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
-	return &Chrome{ctx: browserCtx}, func() {
-		cancelBrowser()
-		cancelAlloc()
-	}
+	browserCtx, tab, cancel := newChromedpTab(ctx, opts...)
+	return NewChromeOnTab(browserCtx, tab, pageTimeout), cancel
+}
+
+// NewChromeOnTab runs the search on tab. Every tab call gets ctx, or a context with the
+// page timeout made from it.
+func NewChromeOnTab(ctx context.Context, tab ITab, pageTimeout time.Duration) *Chrome {
+	return &Chrome{ctx: ctx, tab: tab, pageTimeout: pageTimeout}
 }
 
 // SetCookies runs first, on the browser context without a timeout, so the browser
@@ -44,61 +50,56 @@ func (c *Chrome) SetCookies(_ context.Context, cookies []Cookie) error {
 	for _, cookie := range cookies {
 		params = append(params, sessionCookie(cookie).toParam())
 	}
-	err := chromedp.Do(c.ctx, chromedp.Func(func(ctx context.Context, t *chromedp.Target) error {
-		_, err := cdp.Call(ctx, t, network.SetCookies, network.SetCookiesParams{Cookies: params})
-		return err
-	}))
-	if err != nil {
+	if err := c.tab.SetCookies(c.ctx, params); err != nil {
 		return fmt.Errorf("cannot set the cookies in the browser: %w", err)
 	}
 	return nil
 }
 
+// Open loads url and returns its HTML once Upwork shows job tiles or a login link, within
+// the page timeout.
 func (c *Chrome) Open(_ context.Context, url string) (string, error) {
-	ctx, cancel := context.WithTimeout(c.ctx, pageTimeout)
+	ctx, cancel := context.WithTimeout(c.ctx, c.pageTimeout)
 	defer cancel()
-	if err := chromedp.Do(ctx, chromedp.Navigate(url)); err != nil {
+	if err := c.tab.Navigate(ctx, url); err != nil {
 		return "", fmt.Errorf("cannot open %s: %w", url, err)
 	}
-	if err := waitReady(ctx); err != nil {
+	if err := c.waitReady(ctx); err != nil {
 		return "", fmt.Errorf("cannot load %s: %w", url, err)
 	}
-	page, err := chromedp.Run(ctx, chromedp.OuterHTML(chromedp.CSS("html")))
+	page, err := c.tab.HTML(ctx)
 	if err != nil {
 		return "", fmt.Errorf("cannot read %s: %w", url, err)
 	}
 	return page, nil
 }
 
-// waitReady polls again after a reload, because the bot check can reload the page and a
-// poll does not survive a navigation.
-func waitReady(ctx context.Context) error {
+// waitReady waits again after a failed wait, because the bot check can reload the page
+// and a reload interrupts the wait.
+func (c *Chrome) waitReady(ctx context.Context) error {
 	for {
-		_, err := chromedp.Run(ctx, chromedp.Poll[bool](pageReady, chromedp.WithPollingInterval(500*time.Millisecond), chromedp.WithPollingTimeout(0)))
-		if err == nil {
+		if err := c.tab.WaitFor(ctx, pageReady); err == nil {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("no job tiles and no login link in %s: %w", pageTimeout, ctx.Err())
-		case <-time.After(500 * time.Millisecond):
+			return fmt.Errorf("no job tiles and no login link in %s: %w", c.pageTimeout, ctx.Err())
+		case <-time.After(pollInterval):
 		}
 	}
 }
 
 func (c *Chrome) Cookies(_ context.Context) ([]Cookie, error) {
-	return upworkCookies(c.ctx)
+	return upworkCookies(c.ctx, c.tab)
 }
 
-func upworkCookies(ctx context.Context) ([]Cookie, error) {
-	res, err := chromedp.Run(ctx, func(ctx context.Context, t *chromedp.Target) (network.GetCookiesResult, error) {
-		return cdp.Call(ctx, t, network.GetCookies, network.GetCookiesParams{URLs: []string{upworkOrigin}})
-	})
+func upworkCookies(ctx context.Context, tab ITab) ([]Cookie, error) {
+	browserCookies, err := tab.Cookies(ctx, []string{upworkOrigin})
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the browser cookies: %w", err)
 	}
-	cookies := make([]Cookie, 0, len(res.Cookies))
-	for _, c := range res.Cookies {
+	cookies := make([]Cookie, 0, len(browserCookies))
+	for _, c := range browserCookies {
 		if c != nil {
 			cookies = append(cookies, browserCookie(*c).toDomain())
 		}

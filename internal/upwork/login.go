@@ -29,20 +29,23 @@ func Login(ctx context.Context, out string, timeout time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("the Upwork login was cancelled: %w", err)
 	}
+	browserCtx, tab, cancel := newChromedpTab(ctx, chromedp.VisibleWindow)
+	defer cancel()
+	return LoginOnTab(browserCtx, tab, out, timeout)
+}
+
+// LoginOnTab opens the Upwork login page on tab, checks the page address every second
+// until the owner is logged in, and saves the Upwork cookies to out. It fails after timeout.
+func LoginOnTab(ctx context.Context, tab ITab, out string, timeout time.Duration) error {
 	loginCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	allocCtx, cancelAlloc := chromedp.NewExecAllocator(loginCtx, append(chromedp.DefaultExecAllocatorOptions[:], chromedp.VisibleWindow)...)
-	defer cancelAlloc()
-	browserCtx, cancelBrowser := chromedp.NewContext(allocCtx)
-	defer cancelBrowser()
-
-	if err := chromedp.Do(browserCtx, chromedp.Navigate(upworkOrigin+loginPath)); err != nil {
+	if err := tab.Navigate(loginCtx, upworkOrigin+loginPath); err != nil {
 		return loginError(ctx, timeout, fmt.Errorf("cannot open the Upwork login page: %w", err))
 	}
-	if err := waitForLogin(browserCtx); err != nil {
+	if err := waitForLogin(loginCtx, tab); err != nil {
 		return loginError(ctx, timeout, err)
 	}
-	cookies, err := upworkCookies(browserCtx)
+	cookies, err := upworkCookies(loginCtx, tab)
 	if err != nil {
 		return err
 	}
@@ -53,7 +56,7 @@ func Login(ctx context.Context, out string, timeout time.Duration) error {
 	return nil
 }
 
-func waitForLogin(ctx context.Context) error {
+func waitForLogin(ctx context.Context, tab ITab) error {
 	ticker := time.NewTicker(loginCheckInterval)
 	defer ticker.Stop()
 	for {
@@ -62,7 +65,7 @@ func waitForLogin(ctx context.Context) error {
 			return ctx.Err()
 		case <-ticker.C:
 		}
-		location, err := chromedp.Run(ctx, chromedp.Location())
+		location, err := tab.Location(ctx)
 		if err != nil {
 			// a page in the middle of a navigation has no document to read
 			log.Ctx(ctx).Debug().Err(err).Msgf("cannot read the login page address yet")

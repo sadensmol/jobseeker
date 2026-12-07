@@ -20,12 +20,25 @@ const (
 	loginNeeded  = "the Upwork login is missing or expired: run make upwork-login on your computer"
 )
 
-func runUpwork(args []string) int {
+// upworkDeps holds what the upwork commands start a browser with, so tests can replace it.
+type upworkDeps struct {
+	login      func(ctx context.Context, out string, timeout time.Duration) error
+	newBrowser func(ctx context.Context, execPath string) (upwork.IBrowser, context.CancelFunc)
+}
+
+var chromeDeps = upworkDeps{
+	login: upwork.Login,
+	newBrowser: func(ctx context.Context, execPath string) (upwork.IBrowser, context.CancelFunc) {
+		return upwork.NewChrome(ctx, execPath)
+	},
+}
+
+func runUpwork(args []string, deps upworkDeps) int {
 	switch {
 	case len(args) == 2 && args[0] == "login":
 		ctx, stop := commandContext()
 		defer stop()
-		if err := upwork.Login(ctx, args[1], loginTimeout); err != nil {
+		if err := deps.login(ctx, args[1], loginTimeout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
@@ -33,14 +46,14 @@ func runUpwork(args []string) int {
 	case len(args) == 1 && args[0] == "search":
 		ctx, stop := commandContext()
 		defer stop()
-		return searchUpwork(ctx)
+		return searchUpwork(ctx, deps)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
 }
 
-func searchUpwork(ctx context.Context) int {
+func searchUpwork(ctx context.Context, deps upworkDeps) int {
 	cfg, err := config.LoadUpwork()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -56,9 +69,9 @@ func searchUpwork(ctx context.Context) int {
 		return 1
 	}
 
-	chrome, closeChrome := upwork.NewChrome(ctx, cfg.Chrome)
-	defer closeChrome()
-	jobs, cookies, err := upwork.Search(ctx, upwork.SearchData{Browser: chrome, Session: session, Queries: cfg.Queries, Pause: searchPause})
+	browser, closeBrowser := deps.newBrowser(ctx, cfg.Chrome)
+	defer closeBrowser()
+	jobs, cookies, err := upwork.Search(ctx, upwork.SearchData{Browser: browser, Session: session, Queries: cfg.Queries, Pause: searchPause})
 	if errors.Is(err, upwork.ErrLoggedOut) {
 		fmt.Fprintln(os.Stderr, loginNeeded)
 		return 1

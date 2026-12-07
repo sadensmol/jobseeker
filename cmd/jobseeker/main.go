@@ -28,7 +28,7 @@ func run(args []string) int {
 		return 2
 	}
 	if args[0] == "upwork" {
-		return runUpwork(args[1:])
+		return runUpwork(args[1:], chromeDeps)
 	}
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, usage)

@@ -45,6 +45,11 @@ When the login expires, the search ends with exit code 1 and asks for `make upwo
 Run it again. The image is built on `chromedp/headless-shell`, because Upwork's bot check
 blocks Debian's `chromium` package.
 
+Chrome runs with its sandbox on. The sandbox needs user namespaces, which Docker's default
+seccomp profile blocks. `deploy/chrome-seccomp.json` is Docker's default profile plus
+`clone`, `setns` and `unshare`; `deploy/compose.yaml` loads it. Without it, Chrome stops
+with "No usable sandbox".
+
 ## Deploy
 
 1. CI (`.github/workflows/ci.yml`) tests every push. On `main` it builds the image

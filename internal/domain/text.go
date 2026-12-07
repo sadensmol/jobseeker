@@ -7,30 +7,24 @@ import (
 
 const (
 	maxLineRunes = 300
-	wordEdges    = "()<>[]{}\"'`.,;:!?"
+	jsSuffix     = ".js" // no top-level domain is js: Node.js, Vue.js and the like are names
 )
 
 var (
-	labelPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
-	digitsOnly   = regexp.MustCompile(`^[0-9]+$`)
-	lettersOnly  = regexp.MustCompile(`^[a-z]{2,}$`)
-	// commonTLDs make a two-label word a link, such as example.com; Node.js or Go 1.22 stay words.
-	commonTLDs = map[string]bool{
-		"com": true, "org": true, "net": true, "io": true, "dev": true, "app": true, "ai": true, "co": true,
-		"me": true, "info": true, "biz": true, "xyz": true, "online": true, "site": true, "tech": true,
-		"ru": true, "de": true, "uk": true, "us": true, "eu": true, "ly": true, "gg": true, "to": true,
-	}
+	hostRun     = regexp.MustCompile(`[A-Za-z0-9.-]+`)
+	digitsOnly  = regexp.MustCompile(`^[0-9]+$`)
+	lettersOnly = regexp.MustCompile(`^[a-z]{2,}$`)
 	// techNames are product names that look like domains.
 	techNames = map[string]bool{"asp.net": true, "ado.net": true, "vb.net": true, "socket.io": true}
 )
 
-// PlainLine makes agent text safe to post: no links, since Slack turns a bare domain into one;
+// PlainLine makes agent text safe to post: no word that holds a link, since Slack turns a bare domain into one;
 // one line; at most maxLineRunes runes.
 func PlainLine(s string) string {
 	words := strings.Fields(s)
 	kept := make([]string, 0, len(words))
 	for _, word := range words {
-		if !isLink(word) {
+		if !holdsLink(word) {
 			kept = append(kept, word)
 		}
 	}
@@ -41,33 +35,39 @@ func PlainLine(s string) string {
 	return strings.TrimSpace(string(runes[:maxLineRunes-1])) + "…"
 }
 
-// isLink is true for a word with a scheme or www., an IPv4 address, or a host of three labels or a common top-level domain.
-func isLink(word string) bool {
-	w := strings.ToLower(strings.Trim(word, wordEdges))
-	if strings.Contains(w, "://") || strings.HasPrefix(w, "www.") {
+// holdsLink fails closed: a scheme, www., or any dotted run of host characters that is not a version or a tech name.
+func holdsLink(word string) bool {
+	lower := strings.ToLower(word)
+	if strings.Contains(lower, "://") || strings.Contains(lower, "www.") {
 		return true
 	}
-	host, _, _ := strings.Cut(w, "/")
-	if i := strings.LastIndex(host, "@"); i >= 0 {
-		host = host[i+1:]
+	for _, span := range hostRun.FindAllStringIndex(lower, -1) {
+		host := strings.Trim(lower[span[0]:span[1]], ".-")
+		followedBySlash := span[1] < len(lower) && lower[span[1]] == '/'
+		if isHost(host, followedBySlash) {
+			return true
+		}
 	}
-	host, _, _ = strings.Cut(host, ":")
+	return false
+}
+
+// isHost is true for an IPv4 address, a dotted name with a letters-only last label, or a dotted name before a '/'.
+func isHost(host string, followedBySlash bool) bool {
 	labels := strings.Split(host, ".")
-	if len(labels) < 2 || techNames[host] {
+	if len(labels) < 2 || techNames[host] || strings.HasSuffix(host, jsSuffix) {
 		return false
 	}
 	numeric := 0
 	for _, label := range labels {
-		if !labelPattern.MatchString(label) {
-			return false
-		}
 		if digitsOnly.MatchString(label) {
 			numeric++
 		}
 	}
-	if len(labels) == 4 && numeric == 4 {
+	switch {
+	case numeric == len(labels):
+		return numeric == 4
+	case lettersOnly.MatchString(labels[len(labels)-1]):
 		return true
 	}
-	tld := labels[len(labels)-1]
-	return lettersOnly.MatchString(tld) && (len(labels) >= 3 || commonTLDs[tld])
+	return followedBySlash
 }

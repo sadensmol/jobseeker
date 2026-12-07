@@ -7,7 +7,7 @@ for arg in "$@"; do
 	[ "$prev" = "-o" ] && out=$arg
 	prev=$arg
 done
-skill=$(printf '%s' "$prev" | sed -n 's|^Use the \$\([a-z-]*\) skill.*|\1|p')
+skill=$(printf '%s' "$prev" | grep -oE 'screen-jobs|pick-jobs|update-profile' | head -n 1)
 printf '%s\n' "$skill" >> "$HOME/codex.runs"
 if [ -f "$HOME/codex.hardlink" ]; then
 	ln "$HOME/codex.$skill.output" "$out"

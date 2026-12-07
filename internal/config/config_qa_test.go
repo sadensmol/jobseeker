@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -162,6 +163,19 @@ func TestLoadRefusesABadJobTimeout(t *testing.T) {
 			_, err := config.Load()
 
 			assert.Error(t, err)
+		})
+	}
+}
+
+func TestLoadRefusesABackendListWithNoBackend(t *testing.T) {
+	for _, value := range []string{" ", ",", " , , "} {
+		t.Run(fmt.Sprintf("%q", value), func(t *testing.T) {
+			clearSettings(t)
+			t.Setenv("JOBSEEKER_BACKENDS", value)
+
+			_, err := config.Load()
+
+			assert.ErrorContains(t, err, "JOBSEEKER_BACKENDS")
 		})
 	}
 }

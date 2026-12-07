@@ -18,3 +18,15 @@ func Load() (Serve, error) {
 	}
 	return cfg, nil
 }
+
+// Upwork holds the settings of `jobseeker upwork search`, read from the environment.
+type Upwork struct {
+	LoginFile string   `env:"JOBSEEKER_UPWORK_LOGIN_FILE" envDefault:"/secrets/upwork-session.json"`
+	CacheFile string   `env:"JOBSEEKER_UPWORK_CACHE_FILE" envDefault:"/data/upwork-session.json"`
+	Queries   []string `env:"JOBSEEKER_UPWORK_QUERIES,notEmpty" envSeparator:","`
+	Chrome    string   `env:"JOBSEEKER_CHROME" envDefault:"/headless-shell/headless-shell"`
+}
+
+func LoadUpwork() (Upwork, error) {
+	return Upwork{}, nil
+}

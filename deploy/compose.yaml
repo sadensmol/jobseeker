@@ -7,6 +7,8 @@ services:
     env_file: [settings.env, .env]
     mem_limit: 1536m
     stop_grace_period: 30s
+    # Docker's default profile plus user namespaces, which Chrome's sandbox needs.
+    security_opt: ["seccomp=./chrome-seccomp.json"]
     # The version endpoint, for the deploy check of autopilot.
     ports: ["18110:8080"]
     volumes:

@@ -28,10 +28,9 @@ with an updater on the board.
   badly, the bot tries the next CLI in `JOBSEEKER_BACKENDS`, such as `codex`. When all fail, the
   channel gets "Job digest failed: no agent could answer. See the logs.".
 
-**Upwork is not supported.** An automated login that reads Upwork with your session breaks the
-rule "never call Upwork's internal APIs with the user's session". `/sites add` refuses every
-`upwork.com` URL. An Upwork source through the official Upwork API needs an API key from Upwork
-and is a separate task.
+**Upwork is not a digest site.** The digest never reads Upwork, and `/sites add` refuses every
+`upwork.com` URL. The separate command `jobseeker upwork search` reads the normal Upwork job
+search with the owner's own login and never calls Upwork's internal APIs (section Upwork).
 
 ## Run and test
 
@@ -80,8 +79,38 @@ keys the bot stays off and logs `bot is off`; `/version` still answers.
 | `JOBSEEKER_LOCAL_MODEL`, `JOBSEEKER_OLLAMA_URL` | empty | Ollama model and address for `codex-oss` |
 | `JOBSEEKER_LOG_LEVEL` | `info` | `debug` for more detail |
 | `JOBSEEKER_HTTP_ADDR` | `:8080` | address of the version and health endpoints |
+| `JOBSEEKER_UPWORK_QUERIES` | none, required for `upwork search` | Comma-separated Upwork search queries |
+| `JOBSEEKER_UPWORK_LOGIN_FILE` | `/secrets/upwork-session.json`; the board sets `/data/upwork-login.json` | The Upwork login that `make upwork-login` writes |
+| `JOBSEEKER_UPWORK_CACHE_FILE` | `/data/upwork-session.json` | Upwork's refreshed cookies after each good search |
+| `JOBSEEKER_CHROME` | `/headless-shell/headless-shell` | The headless browser of the image; empty searches `PATH` |
 
 Check key names only, never values: `cut -d= -f1 ~/jobseeker/.env`.
+
+## Upwork
+
+`jobseeker upwork search` opens the newest-first Upwork job search for each query in a
+headless browser, with the owner's Upwork login. It prints each job once, as one JSON line:
+`docker exec jobseeker jobseeker upwork search`. It never uses Upwork's internal APIs, and
+it waits 5 seconds between pages. The digest does not use it.
+
+The owner logs in himself; jobseeker never sees the password:
+
+1. Run `make upwork-login` on your computer (it needs Chrome and Go). A browser window
+   opens on the Upwork login page. Log in, with your code when Upwork asks.
+2. When Upwork shows a logged-in page, the command saves the Upwork cookies, writes them
+   through `docker exec` to `/data/upwork-login.json` in the running container (root only,
+   mode 600) and deletes the local copy. The agents run as `jobseeker` and cannot read `/data`.
+3. After each good search, jobseeker keeps Upwork's refreshed cookies in
+   `/data/upwork-session.json`. The newer of the two files wins.
+
+When the login expires, the search ends with exit code 1 and asks for `make upwork-login`.
+Run it again. The image is built on `chromedp/headless-shell`, because Upwork's bot check
+blocks Debian's `chromium` package.
+
+Chrome runs with its sandbox on, as the user `browser`: never as root and never as the agent
+user. The sandbox needs user namespaces, which Docker's default seccomp profile blocks.
+`deploy/chrome-seccomp.json` is Docker's default profile plus `clone`, `setns` and `unshare`;
+`deploy/compose.yaml` loads it. Without it, Chrome stops with "No usable sandbox".
 
 ## Sites and profile
 
@@ -117,3 +146,5 @@ Secrets never go into git. They stay on the board only:
   computer. The folder and `auth.json` must belong to uid 1000.
 - `~/jobseeker/secrets/` (mode 700, files mode 600): kept for site logins later. The container
   mounts it read-only at `/secrets`; v1 reads no site with a login.
+- The Upwork login is not in `secrets/`: `make upwork-login` writes it into the data volume
+  (section Upwork), where the agents cannot read it.

@@ -6,7 +6,8 @@ RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=${TAG}" -o /out/jobseeker ./cmd/jobseeker
 
-FROM debian:trixie-slim
+# Upwork lets this headless browser through its bot check; Debian's chromium package is blocked.
+FROM chromedp/headless-shell:159.0.8154.59
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG UID=1000
 ARG CLAUDE_VERSION=2.1.318
@@ -15,6 +16,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid ${UID} --create-home --home-dir /home/jobseeker --shell /bin/sh jobseeker \
+ && useradd --system --create-home --home-dir /home/browser --shell /usr/sbin/nologin browser \
  && curl -fsSL "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-aarch64-unknown-linux-musl.tar.gz" \
     | tar -xz -C /usr/local/bin \
  && mv /usr/local/bin/codex-aarch64-unknown-linux-musl /usr/local/bin/codex \
@@ -26,6 +28,8 @@ COPY --from=build /out/jobseeker /usr/local/bin/jobseeker
 # The bot runs as root and starts the agents as jobseeker, so an agent cannot read
 # the bot's environment (the Slack tokens) or the database in /data.
 # The jobs folder is root's and outside the agent home: the agent cannot rename or replace a job.
+# `upwork search` runs Chrome as browser: Chrome's sandbox does not run as root, and the agents
+# must not reach the Upwork cookies.
 RUN install -d -m 0700 /data \
  && install -d -m 0711 /var/lib/jobseeker /var/lib/jobseeker/jobs \
  && install -d -m 0755 /app/agent \

@@ -16,7 +16,7 @@ import (
 
 var version = "dev"
 
-const usage = "usage: jobseeker version | serve | profile show | profile set-notes <file|->"
+const usage = "usage: jobseeker version | serve | profile show | profile set-notes <file|-> | upwork login <file> | upwork search"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -43,6 +43,8 @@ func run(args []string) int {
 		return serve()
 	case "profile":
 		return profile(args[1:])
+	case "upwork":
+		return runUpwork(args[1:], chromeDeps)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
@@ -83,4 +85,10 @@ func profile(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// commandContext ends on Ctrl-C or SIGTERM and logs to stderr.
+func commandContext() (context.Context, context.CancelFunc) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	return zerolog.New(os.Stderr).With().Timestamp().Logger().WithContext(ctx), stop
 }

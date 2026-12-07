@@ -79,23 +79,27 @@ func (c *Chrome) Open(_ context.Context, url string) (string, error) {
 // waitReady waits again after a failed wait, because the bot check can reload the page
 // and a reload interrupts the wait. At the page timeout it logs the last failed wait at
 // Warn, since a crashed page fails every wait and that cause would be lost otherwise.
+// When the browser context ends, the browser process died or the command stopped: the
+// wait error then holds the cause, such as the process exit status, so it is returned.
 func (c *Chrome) waitReady(ctx context.Context) error {
 	var lastErr error
 	for {
 		err := c.tab.WaitFor(ctx, pageReady)
-		if err == nil {
+		switch {
+		case err == nil:
 			return nil
-		}
-		if ctx.Err() == nil {
-			lastErr = err
-			log.Ctx(ctx).Debug().Err(err).Msgf("the wait for job tiles or a login link failed, waiting again")
-		}
-		select {
-		case <-ctx.Done():
+		case c.ctx.Err() != nil:
+			return fmt.Errorf("the browser stopped during the wait for job tiles or a login link: %w", err)
+		case ctx.Err() != nil:
 			if lastErr != nil {
 				log.Ctx(ctx).Warn().Err(lastErr).Msgf("the last wait for job tiles or a login link failed")
 			}
 			return fmt.Errorf("no job tiles and no login link in %s: %w", c.pageTimeout, ctx.Err())
+		}
+		lastErr = err
+		log.Ctx(ctx).Debug().Err(err).Msgf("the wait for job tiles or a login link failed, waiting again")
+		select {
+		case <-ctx.Done():
 		case <-time.After(pollInterval):
 		}
 	}

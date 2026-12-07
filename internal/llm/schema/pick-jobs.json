@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["picks"],
+  "properties": {
+    "picks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["url", "fit"],
+        "properties": {
+          "url": {"type": "string"},
+          "fit": {"type": "string"}
+        }
+      }
+    }
+  }
+}

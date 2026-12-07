@@ -5,7 +5,7 @@ services:
     container_name: jobseeker
     restart: unless-stopped
     env_file: [settings.env, .env]
-    mem_limit: 512m
+    mem_limit: 1536m
     stop_grace_period: 30s
     # The version endpoint, for the deploy check of autopilot.
     ports: ["18110:8080"]
@@ -13,6 +13,8 @@ services:
       - jobseeker-data:/data
       # Logins and site sessions: a mode 700 folder on the board, never in git.
       - ./secrets:/secrets:ro
+      # The board's own Codex login; codex renews its token, so the folder is writable.
+      - ./codex:/home/jobseeker/.codex
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "3"}

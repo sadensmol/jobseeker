@@ -1,0 +1,17 @@
+display_information:
+  name: Jobseeker dev
+  description: Daily job picks in #jobs-dev, for local runs
+features:
+  bot_user: {display_name: jobseeker-dev, always_online: true}
+  slash_commands:
+    - command: /sites
+      description: Manage the job sites
+      usage_hint: "list | add <feed url> | remove <id|url> | pause <id|url> | resume <id|url>"
+      should_escape: false
+oauth_config:
+  scopes:
+    bot: [chat:write, commands, reactions:read, reactions:write]
+settings:
+  event_subscriptions:
+    bot_events: [reaction_added, reaction_removed]
+  socket_mode_enabled: true

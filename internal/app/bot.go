@@ -2,10 +2,38 @@ package app
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
+	"github.com/rs/zerolog/log"
 	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
+	"github.com/slack-go/slack/socketmode"
+
+	controllerslack "github.com/sadensmol/jobseeker/internal/controller/slack"
+	"github.com/sadensmol/jobseeker/internal/domain"
+	"github.com/sadensmol/jobseeker/internal/feed"
+	"github.com/sadensmol/jobseeker/internal/llm"
+	"github.com/sadensmol/jobseeker/internal/repository"
+	"github.com/sadensmol/jobseeker/internal/scheduler"
+	"github.com/sadensmol/jobseeker/internal/service"
+	"github.com/sadensmol/jobseeker/internal/slackpost"
+	"github.com/sadensmol/jobseeker/internal/usecase"
+)
+
+const (
+	dbFileName      = "jobseeker.db"
+	profileFileName = "profile.md"
+	jobsDirName     = "jobs"
+	feedTimeout     = 20 * time.Second
+	slackTimeout    = 30 * time.Second
+	tickEvery       = time.Minute
 )
 
 type BotData struct {
@@ -17,8 +45,13 @@ type BotData struct {
 	Backends      []string // "claude", "codex", "codex-oss", in the order they are tried
 	ClaudeBin     string
 	CodexBin      string
-	AgentHome     string // empty: the home of the current user
+	ClaudeToken   string
+	LocalModel    string
+	OllamaURL     string
+	AgentUser     string // set: the agents run as this user when the bot runs as root
+	AgentHome     string // empty: the home of the agent user
 	AgentDir      string
+	JobsDir       string // empty: the jobs folder in DataDir
 	DigestTime    string
 	Location      *time.Location
 	DigestSize    int
@@ -29,31 +62,203 @@ type BotData struct {
 	Now           func() time.Time
 }
 
-type Bot struct{}
+type Bot struct {
+	db        *sql.DB
+	handler   *controllerslack.Handler
+	scheduler *scheduler.Scheduler
+	cancel    context.CancelFunc
+}
+
+func (d BotData) validate() error {
+	switch {
+	case d.Location == nil:
+		return errors.New("the digest time zone is not set")
+	case d.DigestSize <= 0:
+		return fmt.Errorf("the digest size must be above zero, got %d", d.DigestSize)
+	case d.JobTimeout <= 0:
+		return fmt.Errorf("the agent job timeout must be above zero, got %s", d.JobTimeout)
+	case d.MinHourlyRate < 0:
+		return fmt.Errorf("the minimum hourly rate must not be negative, got %v", d.MinHourlyRate)
+	case d.Now == nil:
+		return errors.New("the clock is not set")
+	}
+	return nil
+}
 
 func NewBot(ctx context.Context, d BotData) (*Bot, error) {
-	return &Bot{}, nil
+	if err := d.validate(); err != nil {
+		return nil, fmt.Errorf("cannot start the bot: %w", err)
+	}
+	at, err := scheduler.ParseDailyTime(d.DigestTime)
+	if err != nil {
+		return nil, fmt.Errorf("cannot use the digest time: %w", err)
+	}
+	order := make([]llm.Backend, 0, len(d.Backends))
+	for _, name := range d.Backends {
+		order = append(order, llm.Backend(name))
+	}
+	runAs, err := agentRunAs(d)
+	if err != nil {
+		return nil, err
+	}
+	backends, err := llm.NewBackends(llm.Config{
+		Order:       order,
+		ClaudeBin:   d.ClaudeBin,
+		CodexBin:    d.CodexBin,
+		ClaudeToken: d.ClaudeToken,
+		LocalModel:  d.LocalModel,
+		OllamaURL:   d.OllamaURL,
+		AgentDir:    d.AgentDir,
+		RunAs:       runAs,
+		Timeout:     d.JobTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("cannot use the agent backends: %w", err)
+	}
+
+	if err := os.MkdirAll(d.DataDir, 0o700); err != nil {
+		return nil, fmt.Errorf("cannot create the data folder %s: %w", d.DataDir, err)
+	}
+	db, err := repository.Open(ctx, filepath.Join(d.DataDir, dbFileName))
+	if err != nil {
+		return nil, err
+	}
+	runs := service.NewRuns(repository.NewRun(db), d.Now)
+	interrupted, err := runs.FailInterrupted(ctx)
+	if err != nil {
+		closeDB(ctx, db)
+		return nil, err
+	}
+	if interrupted > 0 {
+		log.Ctx(ctx).Warn().Msgf("marked %d interrupted digest runs as failed", interrupted)
+	}
+
+	jobsDir := d.JobsDir
+	if jobsDir == "" {
+		jobsDir = filepath.Join(d.DataDir, jobsDirName)
+	}
+	feeds := feed.NewClient(feedTimeout, d.AllowLoopback)
+	sites := service.NewSites(repository.NewSite(db), feeds, d.Now)
+	picks := service.NewPicks(repository.NewPick(db), d.Now)
+	votes := service.NewVotes(repository.NewReaction(db), picks, d.Now)
+
+	slackHTTP := &http.Client{Timeout: slackTimeout}
+	options := []slack.Option{slack.OptionHTTPClient(slackHTTP)}
+	if d.SlackAPIURL != "" {
+		options = append(options, slack.OptionAPIURL(d.SlackAPIURL))
+	}
+	poster := slackpost.NewPoster(slack.New(d.SlackBotToken, options...), slackHTTP, d.ChannelID)
+
+	background, cancel := context.WithCancel(ctx)
+	return &Bot{
+		db: db,
+		handler: controllerslack.NewHandler(controllerslack.HandlerData{
+			Sites:      sites,
+			Votes:      votes,
+			Poster:     poster,
+			ChannelID:  d.ChannelID,
+			OwnerID:    d.OwnerID,
+			Background: background,
+		}),
+		scheduler: scheduler.New(scheduler.Data{
+			Digest: usecase.NewDigest(usecase.DigestData{
+				Sites:     sites,
+				Posts:     service.NewPosts(repository.NewPost(db), repository.NewScreening(db), feeds, d.Now),
+				Picks:     picks,
+				Votes:     votes,
+				Profile:   service.NewProfile(filepath.Join(d.DataDir, profileFileName), repository.NewProfileVersion(db), d.Now),
+				Runs:      runs,
+				LLM:       llm.NewRunner(backends, jobsDir, runAs),
+				Poster:    poster,
+				ChannelID: d.ChannelID,
+				Size:      d.DigestSize,
+				Rules:     domain.RateRules{HourlyOnly: d.HourlyOnly, MinHourlyRate: d.MinHourlyRate},
+				Location:  d.Location,
+				Now:       d.Now,
+			}),
+			Runs:     runs,
+			At:       at,
+			Location: d.Location,
+			Now:      d.Now,
+		}),
+		cancel: cancel,
+	}, nil
+}
+
+// agentRunAs takes the agent user when the bot runs as root; AgentHome replaces the home of the user.
+func agentRunAs(d BotData) (llm.RunAs, error) {
+	runAs, err := llm.NewRunAs(d.AgentUser, os.Geteuid())
+	if err != nil {
+		return llm.RunAs{}, fmt.Errorf("cannot use the agent user: %w", err)
+	}
+	if d.AgentHome != "" {
+		runAs.Home = d.AgentHome
+	}
+	return runAs, nil
+}
+
+func closeDB(ctx context.Context, db *sql.DB) {
+	if err := db.Close(); err != nil {
+		log.Ctx(ctx).Error().Err(err).Msg("cannot close the database")
+	}
 }
 
 // SlashCommand returns the ack payload; work that needs the network answers later through the response URL.
 func (b *Bot) SlashCommand(ctx context.Context, cmd slack.SlashCommand) map[string]any {
-	return map[string]any{}
+	return b.handler.SlashCommand(ctx, cmd)
 }
 
 func (b *Bot) ReactionAdded(ctx context.Context, ev *slackevents.ReactionAddedEvent) error {
-	return nil
+	return b.handler.ReactionAdded(ctx, ev)
 }
 
 func (b *Bot) ReactionRemoved(ctx context.Context, ev *slackevents.ReactionRemovedEvent) error {
-	return nil
+	return b.handler.ReactionRemoved(ctx, ev)
 }
 
 // Tick is one scheduler step: a due digest runs to its end before Tick returns.
-func (b *Bot) Tick(ctx context.Context) {}
+func (b *Bot) Tick(ctx context.Context) {
+	b.scheduler.Tick(ctx)
+}
 
 // Wait returns when every answer started after a slash-command ack is sent.
-func (b *Bot) Wait() {}
+func (b *Bot) Wait() {
+	b.handler.Wait()
+}
 
+// runSchedule ticks every minute until ctx ends.
+func (b *Bot) runSchedule(ctx context.Context) {
+	ticker := time.NewTicker(tickEvery)
+	defer ticker.Stop()
+	for {
+		b.Tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// Close stops the answers still under way and closes the store.
 func (b *Bot) Close() error {
+	b.cancel()
+	b.handler.Wait()
+	if err := b.db.Close(); err != nil {
+		return fmt.Errorf("cannot close the database: %w", err)
+	}
 	return nil
+}
+
+// run connects to Slack in Socket Mode and runs the daily schedule until ctx ends or the connection fails.
+func (b *Bot) run(ctx context.Context, botToken, appToken string) error {
+	api := slack.New(botToken, slack.OptionAppLevelToken(appToken), slack.OptionHTTPClient(&http.Client{Timeout: slackTimeout}))
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var schedule sync.WaitGroup
+	schedule.Go(func() { b.runSchedule(ctx) })
+	err := controllerslack.Listen(ctx, socketmode.New(api), b.handler)
+	cancel()
+	schedule.Wait()
+	return err
 }

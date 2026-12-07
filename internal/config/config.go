@@ -58,6 +58,8 @@ func (s Serve) validate() error {
 		return fmt.Errorf("JOBSEEKER_JOB_TIMEOUT must be above zero, got %s", s.JobTimeout)
 	case s.MinHourlyRate < 0:
 		return fmt.Errorf("JOBSEEKER_MIN_HOURLY_RATE must not be negative, got %v", s.MinHourlyRate)
+	case strings.Trim(s.Backends, ", ") == "":
+		return fmt.Errorf("JOBSEEKER_BACKENDS must name at least one backend, got %q", s.Backends)
 	case strings.TrimSpace(s.ClaudeBin) == "":
 		return errors.New("JOBSEEKER_CLAUDE_BIN must not be empty")
 	case strings.TrimSpace(s.CodexBin) == "":

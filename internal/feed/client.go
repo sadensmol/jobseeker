@@ -3,10 +3,12 @@ package feed
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -28,6 +30,25 @@ const (
 )
 
 var (
+	globalUnicastV6 = netip.MustParsePrefix("2000::/3")
+	// nonGlobalPrefixes are the special-purpose ranges of the IANA registries that are not globally reachable.
+	nonGlobalPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("0.0.0.0/8"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+		netip.MustParsePrefix("192.0.0.0/24"),
+		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("198.18.0.0/15"),
+		netip.MustParsePrefix("198.51.100.0/24"),
+		netip.MustParsePrefix("203.0.113.0/24"),
+		netip.MustParsePrefix("240.0.0.0/4"),
+		netip.MustParsePrefix("64:ff9b::/96"),
+		netip.MustParsePrefix("64:ff9b:1::/48"),
+		netip.MustParsePrefix("100::/64"),
+		netip.MustParsePrefix("2001::/23"),
+		netip.MustParsePrefix("2001:db8::/32"),
+		netip.MustParsePrefix("2002::/16"),
+		netip.MustParsePrefix("3fff::/20"),
+	}
 	feedMediaTypes = []string{"application/rss+xml", "application/atom+xml"}
 	inlineTags     = []string{"a", "b", "i", "em", "strong", "span", "code", "u", "small", "sub", "sup"}
 )
@@ -68,6 +89,9 @@ func NewClient(timeout time.Duration, allowLoopback bool) *Client {
 				if len(via) >= maxRedirects {
 					return fmt.Errorf("cannot follow more than %d redirects", maxRedirects)
 				}
+				if domain.URL(req.URL.String()).IsUpwork() {
+					return fmt.Errorf("cannot follow a redirect to %s: %w", req.URL.Host, domain.ErrUpwork)
+				}
 				return checkScheme(req.URL)
 			},
 		},
@@ -82,23 +106,34 @@ func checkScheme(target *url.URL) error {
 	return nil
 }
 
+// checkDialAddress lets through only globally routable unicast addresses, and loopback when allowed.
 func checkDialAddress(address string, allowLoopback bool) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return fmt.Errorf("cannot parse dial address %q: %w", address, err)
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return fmt.Errorf("cannot parse dial ip %q", host)
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return fmt.Errorf("cannot parse dial ip %q: %w", host, err)
 	}
+	ip = ip.Unmap()
 	if ip.IsLoopback() && allowLoopback {
 		return nil
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+	if !isPublic(ip) {
 		return fmt.Errorf("cannot connect to %s: %w", ip, domain.ErrNotPublic)
 	}
 	return nil
+}
+
+func isPublic(ip netip.Addr) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
+		return false
+	}
+	if ip.Is6() && !globalUnicastV6.Contains(ip) {
+		return false
+	}
+	return !slices.ContainsFunc(nonGlobalPrefixes, func(p netip.Prefix) bool { return p.Contains(ip) })
 }
 
 // Resolve finds the feed at pageURL: the url itself, or the first feed the page links.
@@ -110,13 +145,21 @@ func (c *Client) Resolve(ctx context.Context, pageURL domain.URL) (Info, error) 
 	if parsed, err := c.parser.Parse(bytes.NewReader(body)); err == nil {
 		return Info{FeedURL: pageURL, Title: strings.TrimSpace(parsed.Title), Items: len(parsed.Items)}, nil
 	}
+	linksUpwork := false
 	for _, candidate := range alternateLinks(pageURL, body) {
 		parsed, err := c.fetchFeed(ctx, candidate)
+		if errors.Is(err, domain.ErrUpwork) {
+			linksUpwork = true
+			continue
+		}
 		if err != nil {
 			log.Ctx(ctx).Debug().Err(err).Msgf("feed candidate %s is not usable", candidate)
 			continue
 		}
 		return Info{FeedURL: candidate, Title: strings.TrimSpace(parsed.Title), Items: len(parsed.Items)}, nil
+	}
+	if linksUpwork {
+		return Info{}, fmt.Errorf("%s links only an Upwork feed: %w", pageURL, domain.ErrUpwork)
 	}
 	return Info{}, fmt.Errorf("cannot find a feed for %s: %w", pageURL, domain.ErrNotFound)
 }
@@ -162,7 +205,11 @@ func (c *Client) fetchFeed(ctx context.Context, feedURL domain.URL) (*gofeed.Fee
 }
 
 // get reads the whole body of target; a body over maxBodyBytes is an error, since a cut feed does not parse.
+// It never sends a request to Upwork.
 func (c *Client) get(ctx context.Context, target domain.URL) ([]byte, error) {
+	if target.IsUpwork() {
+		return nil, fmt.Errorf("cannot get %s: %w", target, domain.ErrUpwork)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, string(target), nil)
 	if err != nil {
 		return nil, fmt.Errorf("cannot build request for %s: %w", target, err)

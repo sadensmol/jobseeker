@@ -39,12 +39,14 @@ func (c *ClaudeBackend) Answer(ctx context.Context, job Job) ([]byte, error) {
 		return nil, fmt.Errorf("cannot read schema: %w", err)
 	}
 
+	// the agent reads untrusted feed text: it gets no tool at all, and no skill or slash command
 	args := []string{
-		"-p", fmt.Sprintf("/%s Input: %s. Answer with the JSON object only.", job.Skill, filepath.Join(job.Dir, inputFile)),
+		"-p", job.Prompt,
 		"--output-format", "json",
 		"--json-schema", string(schema),
-		"--allowedTools", "Read", "Skill",
-		"--add-dir", job.Dir, "--no-session-persistence",
+		"--tools", "",
+		"--disable-slash-commands",
+		"--no-session-persistence",
 	}
 
 	// the native install updates itself; the pinned version is the one the tests saw

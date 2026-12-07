@@ -9,6 +9,20 @@ import (
 	"path/filepath"
 )
 
+// noTools turns off the codex tools that run commands, browse, search or reach apps: the agent reads untrusted feed text.
+var noTools = []string{
+	"-c", `web_search="disabled"`,
+	"--disable", "shell_tool",
+	"--disable", "unified_exec",
+	"--disable", "apps",
+	"--disable", "plugins",
+	"--disable", "skill_search",
+	"--disable", "browser_use",
+	"--disable", "in_app_browser",
+	"--disable", "computer_use",
+	"--disable", "image_generation",
+}
+
 type CodexBackend struct {
 	cfg Config
 }
@@ -48,8 +62,9 @@ func (c *CodexBackend) answer(ctx context.Context, job Job, flags, login []strin
 		"-o", output,
 		"--json",
 	}
+	args = append(args, noTools...)
 	args = append(args, flags...)
-	args = append(args, fmt.Sprintf("Use the $%s skill. Input: %s. Answer with the JSON object only.", job.Skill, filepath.Join(job.Dir, inputFile)))
+	args = append(args, job.Prompt)
 
 	err := runProcess(ctx, processData{
 		Bin:     c.cfg.CodexBin,

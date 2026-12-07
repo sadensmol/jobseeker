@@ -1,11 +1,6 @@
----
-name: screen-jobs
-description: Screen new job posts for scams and off-target work, and extract the rate and the client facts. Use when a job asks for screen-jobs with an input JSON file.
----
-
 # Screen job posts
 
-1. Read the input file. Its path is in the prompt. It is JSON:
+1. The input is JSON:
    - `profile_md`: the owner's profile. `## My notes` is the owner's own text and the strongest rule. `## Learned` comes from the owner's past votes.
    - `posts`: new job posts. Each has `url`, `title`, `site`, `published` and `text`. `published` is empty when the date is unknown.
 2. Give every post one `verdict`:
@@ -24,7 +19,7 @@ description: Screen new job posts for scams and off-target work, and extract the
    - `currency`: the ISO code, such as `USD` or `EUR`. Use `USD` when the post uses `$` and names no other currency.
 5. Extract the `client` facts from the text only. Use `null` for every fact the post does not state:
    - `country`; `member_since` as `YYYY-MM-DD`; `total_spent` in the rate currency; `hire_rate` as a percent from 0 to 100; `avg_hourly_paid`; `payment_verified` as `true` or `false`.
-6. Never guess a number or a fact. Never open the post URLs. Use only the input file.
+6. Never guess a number or a fact. Never open the post URLs. Use only the input.
 7. Copy each post `url` exactly, character for character. Give one result per post.
 
 Answer with the JSON object only:

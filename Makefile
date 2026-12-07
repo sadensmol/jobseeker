@@ -3,9 +3,9 @@ DEV_ENV ?= $(HOME)/.config/jobseeker/dev.env
 # Local run against the dev Slack app. The recipe sources the env file in a subshell and never prints it.
 define LOCAL_ENV
 test -f "$(DEV_ENV)" || { echo "Missing $(DEV_ENV). Create it from deploy/dev.env.example (README, section Slack app)." >&2; exit 1; }; \
-mkdir -p "$(CURDIR)/.scratch/dev-data"; \
+mkdir -p "$(CURDIR)/.scratch/dev-data" "$(CURDIR)/.scratch/agent"; \
 set -a; . "$(DEV_ENV)"; set +a; \
-export JOBSEEKER_DATA_DIR="$(CURDIR)/.scratch/dev-data" JOBSEEKER_AGENT_DIR="$(CURDIR)/agent"
+export JOBSEEKER_DATA_DIR="$(CURDIR)/.scratch/dev-data" JOBSEEKER_AGENT_DIR="$(CURDIR)/.scratch/agent"
 endef
 
 TAG ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)

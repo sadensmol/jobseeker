@@ -1,11 +1,6 @@
----
-name: update-profile
-description: Update the owner's job profile from their votes on posted jobs. Use when a job asks for update-profile with an input JSON file.
----
-
 # Update the job profile
 
-1. Read the input file. Its path is in the prompt. It is JSON:
+1. The input is JSON:
    - `profile_md`: the current profile.
    - `votes`: the latest votes. Each has `vote` (`up` or `down`), `title`, `url`, `site` and `fit`. `fit` is the line the digest gave on why the job fits.
 2. Keep the `## My notes` section exactly as it is: the same heading, the same text, character for character. The owner owns it. Never edit, move or add to it.

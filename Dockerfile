@@ -23,12 +23,12 @@ USER jobseeker
 RUN curl -fsSL https://claude.ai/install.sh | bash -s ${CLAUDE_VERSION}
 USER root
 COPY --from=build /out/jobseeker /usr/local/bin/jobseeker
-COPY agent /app/agent
 # The bot runs as root and starts the agents as jobseeker, so an agent cannot read
 # the bot's environment (the Slack tokens) or the database in /data.
 # The jobs folder is root's and outside the agent home: the agent cannot rename or replace a job.
 RUN install -d -m 0700 /data \
  && install -d -m 0711 /var/lib/jobseeker /var/lib/jobseeker/jobs \
+ && install -d -m 0755 /app/agent \
  && install -d -m 0700 -o jobseeker -g jobseeker /home/jobseeker/.codex
 # jobseeker owns its home: root's PATH and entrypoint never point into it, so the agent cannot plant a program
 # that root runs. The bot starts claude by its full path, as jobseeker.

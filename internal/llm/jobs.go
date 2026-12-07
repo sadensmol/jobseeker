@@ -85,7 +85,7 @@ func (s screenedJSON) toDomain(postID domain.PostID) (domain.Screening, error) {
 	return domain.Screening{
 		PostID:  postID,
 		Verdict: verdict,
-		Reason:  s.Reason,
+		Reason:  domain.PlainLine(s.Reason),
 		Rate:    domain.Rate{Type: rateType, Min: s.Rate.Min, Max: s.Rate.Max, Currency: s.Rate.Currency},
 		Client:  client,
 	}, nil
@@ -194,7 +194,7 @@ func (r *Runner) PickJobs(ctx context.Context, profile domain.Profile, candidate
 				continue
 			}
 			picked[pickURL] = true
-			picks = append(picks, domain.Pick{URL: pickURL, Fit: p.Fit})
+			picks = append(picks, domain.Pick{URL: pickURL, Fit: domain.PlainLine(p.Fit)})
 		}
 		return nil
 	})

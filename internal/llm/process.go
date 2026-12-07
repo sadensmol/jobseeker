@@ -25,9 +25,15 @@ type processData struct {
 	Timeout time.Duration
 }
 
-// runProcess sends stdout to a file, not a pipe: a killed program's children keep
-// a pipe open, and Wait would block until they exit.
+// runProcess gives the program the job input on stdin.
+// It sends stdout to a file, not a pipe: a killed program's children keep a pipe open, and Wait would block until they exit.
 func runProcess(ctx context.Context, d processData) error {
+	stdin, err := os.Open(filepath.Join(d.JobDir, inputFile))
+	if err != nil {
+		return fmt.Errorf("cannot open the job input: %w", err)
+	}
+	defer closeFile(ctx, stdin)
+
 	stdout, err := os.OpenFile(filepath.Join(d.JobDir, stdoutFile), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("cannot create stdout file: %w", err)
@@ -54,6 +60,7 @@ func runProcess(ctx context.Context, d processData) error {
 		fmt.Sprintf("PATH=%s:%s", filepath.Join(d.RunAs.Home, ".local", "bin"), os.Getenv("PATH")),
 		fmt.Sprintf("USER=%s", d.RunAs.Name),
 	}, d.Env...)
+	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: d.RunAs.Credential}

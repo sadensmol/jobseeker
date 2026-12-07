@@ -23,8 +23,9 @@ const (
 )
 
 type Job struct {
-	Skill Skill
-	Dir   string // the job folder: input.json, schema.json, stdout.log, stderr.log, out/output.json
+	Skill  Skill
+	Dir    string // the job folder: input.json, schema.json, stdout.log, stderr.log, out/output.json
+	Prompt string // the skill's instructions; the input goes to the agent on stdin
 }
 
 type IBackend interface {

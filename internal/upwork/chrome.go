@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"os"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
-	"github.com/chromedp/chromedp"
 	"github.com/rs/zerolog/log"
 )
 
@@ -33,22 +31,7 @@ type Chrome struct {
 // sandbox on. As root, it runs Chrome as browserUser. The browser starts on the first call
 // and stops with the returned cancel func.
 func NewChrome(ctx context.Context, execPath string) (*Chrome, context.CancelFunc) {
-	// chromedp adds --no-sandbox for root unless the flag is set
-	opts := []chromedp.ExecAllocatorOption{chromedp.Flag("no-sandbox", false)}
-	if execPath != "" {
-		opts = append(opts, chromedp.ExecPath(execPath))
-	}
-	removeProfile := func() {}
-	if os.Geteuid() == 0 {
-		userOpts, removeDir, err := browserUserOptions()
-		if err != nil {
-			// Chrome then refuses to start as root with its sandbox, and the search reports it
-			log.Ctx(ctx).Warn().Err(err).Msgf("cannot run Chrome as the user %s", browserUser)
-		} else {
-			opts = append(opts, userOpts...)
-			removeProfile = removeDir
-		}
-	}
+	opts, removeProfile := chromeOptions(ctx, execPath, systemOS)
 	browserCtx, tab, cancel := newChromedpTab(ctx, opts...)
 	return NewChromeOnTab(browserCtx, tab, pageTimeout), func() {
 		cancel()

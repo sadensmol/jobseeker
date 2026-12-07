@@ -14,7 +14,8 @@ import (
 
 const loginCheckInterval = time.Second
 
-// LoggedIn reports whether pageURL is an Upwork app page, which Upwork shows only after login.
+// LoggedIn reports whether pageURL is an Upwork app page. Some app pages, such as the job
+// search, also open without a login, so the login wait checks the page for a login link too.
 func LoggedIn(pageURL string) bool {
 	u, err := url.Parse(pageURL)
 	if err != nil {
@@ -71,9 +72,23 @@ func waitForLogin(ctx context.Context, tab ITab) error {
 			log.Ctx(ctx).Debug().Err(err).Msgf("cannot read the login page address yet")
 			continue
 		}
-		if LoggedIn(location) {
+		if !LoggedIn(location) {
+			continue
+		}
+		page, err := tab.HTML(ctx)
+		if err != nil {
+			log.Ctx(ctx).Debug().Err(err).Msgf("cannot read the page at %s yet", location)
+			continue
+		}
+		loggedOut, err := showsLoginLink(page)
+		if err != nil {
+			log.Ctx(ctx).Debug().Err(err).Msgf("cannot read the page at %s yet", location)
+			continue
+		}
+		if !loggedOut {
 			return nil
 		}
+		log.Ctx(ctx).Debug().Msgf("%s still shows a login link, waiting for the login", location)
 	}
 }
 

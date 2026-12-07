@@ -51,6 +51,21 @@ func ParseSearchPage(page string) ([]Job, error) {
 	return jobs, nil
 }
 
+// showsLoginLink reports whether the page links to the Upwork login page, which Upwork
+// shows only to a visitor who is not logged in.
+func showsLoginLink(page string) (bool, error) {
+	root, err := html.Parse(strings.NewReader(page))
+	if err != nil {
+		return false, fmt.Errorf("cannot parse the Upwork page: %w", err)
+	}
+	for n := range root.Descendants() {
+		if n.Type == html.ElementNode && n.Data == "a" && isLoginLink(attr(n, "href")) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func isLoginLink(href string) bool {
 	u, err := url.Parse(href)
 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
+	"github.com/rs/zerolog/log"
 )
 
 const (
@@ -16,8 +17,9 @@ const (
 	pollInterval = 500 * time.Millisecond
 )
 
-// pageReady is true once Upwork shows job tiles or a login link.
-const pageReady = `document.querySelector('article[data-test~="JobTile"], a[href="/ab/account-security/login"]') !== null`
+// pageReady is true once Upwork shows job tiles or a login link. It finds a login link by
+// the same rule as isLoginLink: relative, absolute or with a query string.
+var pageReady = fmt.Sprintf(`document.querySelector('article[data-test~="JobTile"]') !== null || Array.from(document.links).some(a => a.hostname === "www.upwork.com" && a.pathname === %q)`, loginPath)
 
 // Chrome is a headless browser that runs the Upwork search.
 type Chrome struct {
@@ -75,14 +77,24 @@ func (c *Chrome) Open(_ context.Context, url string) (string, error) {
 }
 
 // waitReady waits again after a failed wait, because the bot check can reload the page
-// and a reload interrupts the wait.
+// and a reload interrupts the wait. At the page timeout it logs the last failed wait at
+// Warn, since a crashed page fails every wait and that cause would be lost otherwise.
 func (c *Chrome) waitReady(ctx context.Context) error {
+	var lastErr error
 	for {
-		if err := c.tab.WaitFor(ctx, pageReady); err == nil {
+		err := c.tab.WaitFor(ctx, pageReady)
+		if err == nil {
 			return nil
+		}
+		if ctx.Err() == nil {
+			lastErr = err
+			log.Ctx(ctx).Debug().Err(err).Msgf("the wait for job tiles or a login link failed, waiting again")
 		}
 		select {
 		case <-ctx.Done():
+			if lastErr != nil {
+				log.Ctx(ctx).Warn().Err(lastErr).Msgf("the last wait for job tiles or a login link failed")
+			}
 			return fmt.Errorf("no job tiles and no login link in %s: %w", c.pageTimeout, ctx.Err())
 		case <-time.After(pollInterval):
 		}

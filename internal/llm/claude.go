@@ -39,13 +39,17 @@ func (c *ClaudeBackend) Answer(ctx context.Context, job Job) ([]byte, error) {
 		return nil, fmt.Errorf("cannot read schema: %w", err)
 	}
 
-	// the agent reads untrusted feed text: it gets no tool at all, and no skill or slash command
+	// the agent reads untrusted feed text: it gets no tool at all, no skill or slash command,
+	// and none of the MCP servers or settings of the user it runs as
 	args := []string{
 		"-p", job.Prompt,
 		"--output-format", "json",
 		"--json-schema", string(schema),
 		"--tools", "",
 		"--disable-slash-commands",
+		"--strict-mcp-config",
+		"--setting-sources", "",
+		"--disallowedTools", "mcp__*",
 		"--no-session-persistence",
 	}
 

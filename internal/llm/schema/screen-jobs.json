@@ -30,7 +30,7 @@
             "required": ["country", "member_since", "total_spent", "hire_rate", "avg_hourly_paid", "payment_verified"],
             "properties": {
               "country": {"type": ["string", "null"]},
-              "member_since": {"type": ["string", "null"]},
+              "member_since": {"type": ["string", "null"], "description": "YYYY-MM-DD, or null when the post gives no full date"},
               "total_spent": {"type": ["number", "null"]},
               "hire_rate": {"type": ["number", "null"]},
               "avg_hourly_paid": {"type": ["number", "null"]},

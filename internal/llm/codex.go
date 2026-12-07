@@ -9,8 +9,12 @@ import (
 	"path/filepath"
 )
 
-// noTools turns off the codex tools that run commands, browse, search or reach apps: the agent reads untrusted feed text.
+// noTools turns off the codex tools that run commands, browse, search or reach apps, and the user's config with
+// its MCP servers and rules: the agent reads untrusted feed text. The login still comes from CODEX_HOME.
 var noTools = []string{
+	"--ignore-user-config",
+	"--ignore-rules",
+	"-c", "mcp_servers={}",
 	"-c", `web_search="disabled"`,
 	"--disable", "shell_tool",
 	"--disable", "unified_exec",

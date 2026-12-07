@@ -75,12 +75,11 @@ func (s screenedJSON) toDomain(postID domain.PostID) (domain.Screening, error) {
 		AvgHourlyPaid:   s.Client.AvgHourlyPaid,
 		PaymentVerified: s.Client.PaymentVerified,
 	}
+	// a date the agent could not write as YYYY-MM-DD is an unknown fact, not a bad answer: no rule uses it
 	if s.Client.MemberSince != nil {
-		since, err := domain.ParseMemberSince(*s.Client.MemberSince)
-		if err != nil {
-			return domain.Screening{}, err
+		if since, err := domain.ParseMemberSince(*s.Client.MemberSince); err == nil {
+			client.MemberSince = &since
 		}
-		client.MemberSince = &since
 	}
 	return domain.Screening{
 		PostID:  postID,

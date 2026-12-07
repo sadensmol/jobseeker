@@ -18,7 +18,7 @@
    - `min` and `max`: the numbers of the offered range, per hour for `hourly`, per year for `salary`. Use one number for both when the post gives one. `null` when the post gives none.
    - `currency`: the ISO code, such as `USD` or `EUR`. Use `USD` when the post uses `$` and names no other currency.
 5. Extract the `client` facts from the text only. Use `null` for every fact the post does not state:
-   - `country`; `member_since` as `YYYY-MM-DD`; `total_spent` in the rate currency; `hire_rate` as a percent from 0 to 100; `avg_hourly_paid`; `payment_verified` as `true` or `false`.
+   - `country`; `member_since` as `YYYY-MM-DD`, or `null` when the post gives no full date; `total_spent` in the rate currency; `hire_rate` as a percent from 0 to 100; `avg_hourly_paid`; `payment_verified` as `true` or `false`.
 6. Never guess a number or a fact. Never open the post URLs. Use only the input.
 7. Copy each post `url` exactly, character for character. Give one result per post.
 

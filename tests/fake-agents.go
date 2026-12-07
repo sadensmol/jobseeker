@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -45,11 +46,13 @@ func NewFakeAgents(t *testing.T) *FakeAgents {
 	}
 }
 
-// installScript copies the script with the executable bit, which a patch of the tree may not keep.
+// installScript copies the script of this folder's testdata with the executable bit, which a patch of the tree may not keep.
 func installScript(t *testing.T, dir, name string) string {
 	t.Helper()
 
-	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	_, source, _, ok := runtime.Caller(0)
+	require.True(t, ok)
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(source), "testdata", name))
 	require.NoError(t, err)
 	path := filepath.Join(dir, name)
 	require.NoError(t, os.WriteFile(path, raw, 0o755))

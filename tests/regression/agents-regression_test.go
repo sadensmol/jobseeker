@@ -1,4 +1,4 @@
-package tests_test
+package regression_test
 
 import (
 	"testing"
@@ -61,7 +61,7 @@ func (s *AgentsSuite) TestAnswerOutsideTheSchemaFallsBackToCodex() {
 func (s *AgentsSuite) TestScreenResultWithBadFactsFallsBackToCodex() {
 	job := tests.NewJob("bad-facts", s.At(1, 8, 0))
 	bad := tests.Kept(job.URL)
-	bad.Client.MemberSince = tests.Ptr("last spring")
+	bad.Verdict = "maybe"
 	s.Agents.Answer(tests.Claude, tests.ScreenJobs, tests.ScreenAnswer{Posts: []tests.Screened{bad}})
 	s.Agents.Answer(tests.Claude, tests.PickJobs, tests.PickAnswer{Picks: []tests.Pick{{URL: job.URL, Fit: tests.Fit(job)}}})
 	s.answerCodex(job)

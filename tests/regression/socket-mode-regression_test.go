@@ -1,4 +1,4 @@
-package tests_test
+package regression_test
 
 import (
 	"context"

@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["profile_md"],
+  "properties": {
+    "profile_md": {"type": "string"}
+  }
+}

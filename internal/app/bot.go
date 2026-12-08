@@ -24,6 +24,7 @@ import (
 	"github.com/sadensmol/jobseeker/internal/scheduler"
 	"github.com/sadensmol/jobseeker/internal/service"
 	"github.com/sadensmol/jobseeker/internal/slackpost"
+	"github.com/sadensmol/jobseeker/internal/upwork"
 	"github.com/sadensmol/jobseeker/internal/usecase"
 )
 
@@ -60,6 +61,13 @@ type BotData struct {
 	JobTimeout    time.Duration
 	AllowLoopback bool // tests serve feeds on 127.0.0.1
 	Now           func() time.Time
+
+	// contract stub: the Upwork login page comes with the implementation
+	UpworkLoginURL     string // empty: the login page is off
+	UpworkLoginFile    string
+	UpworkLoginTimeout time.Duration
+	Chrome             string
+	NewUpworkTab       func(ctx context.Context) (context.Context, upwork.IRemoteTab, context.CancelFunc) // nil: upwork.NewRemoteChrome
 }
 
 type Bot struct {
@@ -214,6 +222,12 @@ func (b *Bot) ReactionAdded(ctx context.Context, ev *slackevents.ReactionAddedEv
 
 func (b *Bot) ReactionRemoved(ctx context.Context, ev *slackevents.ReactionRemovedEvent) error {
 	return b.handler.ReactionRemoved(ctx, ev)
+}
+
+// UpworkLoginPage serves the one-time login link, the remote view page and its live stream.
+func (b *Bot) UpworkLoginPage() http.Handler {
+	// contract stub: the login page comes with the implementation
+	return http.NotFoundHandler()
 }
 
 // Tick is one scheduler step: a due digest runs to its end before Tick returns.

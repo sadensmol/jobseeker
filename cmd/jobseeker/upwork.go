@@ -24,6 +24,8 @@ const (
 type upworkDeps struct {
 	login      func(ctx context.Context, out string, timeout time.Duration) error
 	newBrowser func(ctx context.Context, execPath string) (upwork.IBrowser, context.CancelFunc)
+	// notify posts text to the Slack channel; nil posts nothing. Contract stub: not called yet.
+	notify     func(ctx context.Context, text string) error
 }
 
 var chromeDeps = upworkDeps{

@@ -36,6 +36,12 @@ type Serve struct {
 	LogLevel       string        `env:"JOBSEEKER_LOG_LEVEL" envDefault:"info"`
 	HourlyOnly     bool          `env:"JOBSEEKER_HOURLY_ONLY" envDefault:"false"`
 	MinHourlyRate  float64       `env:"JOBSEEKER_MIN_HOURLY_RATE" envDefault:"0"`
+
+	// contract stub: the env tags and the URL check come with the implementation
+	UpworkLoginAddr string
+	UpworkLoginURL  string
+	UpworkLoginFile string
+	Chrome          string
 }
 
 func Load() (Serve, error) {
@@ -86,6 +92,10 @@ type Upwork struct {
 	CacheFile string   `env:"JOBSEEKER_UPWORK_CACHE_FILE" envDefault:"/data/upwork-session.json"`
 	Queries   []string `env:"JOBSEEKER_UPWORK_QUERIES,notEmpty" envSeparator:","`
 	Chrome    string   `env:"JOBSEEKER_CHROME" envDefault:"/headless-shell/headless-shell"`
+
+	// contract stub: the env tags come with the implementation
+	SlackBotToken  string
+	SlackChannelID string
 }
 
 func LoadUpwork() (Upwork, error) {

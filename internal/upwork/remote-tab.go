@@ -121,10 +121,7 @@ func (chromedpRemoteTab) Screencast(ctx context.Context, size ScreenSize) (<-cha
 			if _, err := chromedp.Call(ctx, page.ScreencastFrameAck, page.ScreencastFrameAckParams{SessionID: ev.SessionID}); err != nil {
 				log.Ctx(ctx).Debug().Err(err).Msgf("cannot confirm screen frame %d", ev.SessionID)
 			}
-			select {
-			case frames <- ev.Data:
-			default:
-			}
+			keepNewest(frames, ev.Data)
 		}
 		// ctx has ended; the browser may still run and keep streaming
 		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTimeout)
@@ -134,6 +131,23 @@ func (chromedpRemoteTab) Screencast(ctx context.Context, size ScreenSize) (<-cha
 		}
 	}()
 	return frames, nil
+}
+
+// keepNewest puts frame into frames without waiting for the page. When the page lags and
+// frames is full, it drops the oldest frame: the newest one shows the current screen, and
+// Chrome may send no further frame while the screen stays still.
+func keepNewest(frames chan []byte, frame []byte) {
+	select {
+	case frames <- frame:
+		return
+	default:
+	}
+	select {
+	case <-frames:
+	default:
+	}
+	// this goroutine is the only sender, so the slot freed above is still free
+	frames <- frame
 }
 
 func (chromedpRemoteTab) Input(ctx context.Context, e InputEvent) error {

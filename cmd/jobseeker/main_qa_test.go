@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	loginMessage = "make upwork-login"
+	loginMessage = "/upwork connect"
 	cookieSecret = "qa-secret-session-value-7f3a"
 )
 
@@ -49,6 +49,8 @@ func setUpworkEnv(t *testing.T, dir string) {
 	t.Setenv("JOBSEEKER_UPWORK_CACHE_FILE", filepath.Join(dir, "data", "upwork-session.json"))
 	t.Setenv("JOBSEEKER_UPWORK_QUERIES", "golang")
 	t.Setenv("JOBSEEKER_CHROME", filepath.Join(dir, "no-such-chrome"))
+	t.Setenv("SLACK_BOT_TOKEN", "")
+	t.Setenv("SLACK_CHANNEL_ID", "")
 }
 
 func TestRunUpworkLoginWithoutFilePrintsUsage(t *testing.T) {

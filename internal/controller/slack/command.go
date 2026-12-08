@@ -24,6 +24,10 @@ const (
 	failedText    = "Something went wrong. See the logs."
 	upworkText    = "Upwork is not supported: jobseeker never reads Upwork with your login."
 	addTimeout    = time.Minute
+
+	upworkCommand = "/upwork"
+	upworkUsage   = "/upwork connect"
+	upworkOffText = "The Upwork login page is off: set JOBSEEKER_UPWORK_LOGIN_URL on the board."
 )
 
 type SitesCommand struct{ Action, Arg string }
@@ -56,12 +60,13 @@ func ParseSitesCommand(text string) (SitesCommand, error) {
 }
 
 type HandlerData struct {
-	Sites      *service.Sites
-	Votes      *service.Votes
-	Poster     *slackpost.Poster
-	ChannelID  string
-	OwnerID    string
-	Background context.Context // the bot's context, for the answers sent after the ack
+	Sites       *service.Sites
+	Votes       *service.Votes
+	Poster      *slackpost.Poster
+	ChannelID   string
+	OwnerID     string
+	Background  context.Context      // the bot's context, for the answers sent after the ack
+	UpworkLogin *service.UpworkLogin // nil: the Upwork login page is off
 }
 
 type Handler struct {
@@ -83,10 +88,17 @@ func (h *Handler) answer(ctx context.Context, cmd slack.SlashCommand) string {
 		log.Ctx(ctx).Info().Msgf("refused %s from user %s", cmd.Command, cmd.UserID)
 		return ownerOnlyText
 	}
-	if cmd.Command != sitesCommand {
-		log.Ctx(ctx).Warn().Msgf("unknown slash command %s", cmd.Command)
-		return fmt.Sprintf("Unknown command %s.", cmd.Command)
+	switch cmd.Command {
+	case sitesCommand:
+		return h.sites(ctx, cmd)
+	case upworkCommand:
+		return h.upwork(ctx, cmd)
 	}
+	log.Ctx(ctx).Warn().Msgf("unknown slash command %s", cmd.Command)
+	return fmt.Sprintf("Unknown command %s.", cmd.Command)
+}
+
+func (h *Handler) sites(ctx context.Context, cmd slack.SlashCommand) string {
 	c, err := ParseSitesCommand(cmd.Text)
 	if err != nil {
 		log.Ctx(ctx).Debug().Err(err).Msgf("bad /sites text %q", cmd.Text)
@@ -102,6 +114,34 @@ func (h *Handler) answer(ctx context.Context, cmd slack.SlashCommand) string {
 		return h.change(ctx, c)
 	}
 	return sitesUsage
+}
+
+// upwork answers /upwork connect with a one-time link to the Upwork login page.
+func (h *Handler) upwork(ctx context.Context, cmd slack.SlashCommand) string {
+	fields := strings.Fields(cmd.Text)
+	if len(fields) != 1 || !strings.EqualFold(fields[0], "connect") {
+		return upworkUsage
+	}
+	if h.d.UpworkLogin == nil {
+		return upworkOffText
+	}
+	link, err := h.d.UpworkLogin.Start(ctx, cmd.ResponseURL)
+	if err != nil {
+		log.Ctx(ctx).Error().Err(err).Msg("/upwork connect failed")
+		return failedText
+	}
+	return fmt.Sprintf("Open this link to log in to Upwork. It works once and expires in %s: %s", durationText(h.d.UpworkLogin.Timeout()), link)
+}
+
+// durationText writes whole minutes as words, such as "10 minutes".
+func durationText(d time.Duration) string {
+	switch {
+	case d == time.Minute:
+		return "1 minute"
+	case d > 0 && d%time.Minute == 0:
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
+	return d.String()
 }
 
 func (h *Handler) list(ctx context.Context) string {

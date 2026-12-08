@@ -16,6 +16,7 @@ import (
 	"github.com/slack-go/slack/slackevents"
 	"github.com/slack-go/slack/socketmode"
 
+	controllerhttp "github.com/sadensmol/jobseeker/internal/controller/http"
 	controllerslack "github.com/sadensmol/jobseeker/internal/controller/slack"
 	"github.com/sadensmol/jobseeker/internal/domain"
 	"github.com/sadensmol/jobseeker/internal/feed"
@@ -62,7 +63,6 @@ type BotData struct {
 	AllowLoopback bool // tests serve feeds on 127.0.0.1
 	Now           func() time.Time
 
-	// contract stub: the Upwork login page comes with the implementation
 	UpworkLoginURL     string // empty: the login page is off
 	UpworkLoginFile    string
 	UpworkLoginTimeout time.Duration
@@ -71,10 +71,12 @@ type BotData struct {
 }
 
 type Bot struct {
-	db        *sql.DB
-	handler   *controllerslack.Handler
-	scheduler *scheduler.Scheduler
-	cancel    context.CancelFunc
+	db          *sql.DB
+	handler     *controllerslack.Handler
+	scheduler   *scheduler.Scheduler
+	upworkLogin *service.UpworkLogin // nil: the login page is off
+	loginPage   http.Handler
+	cancel      context.CancelFunc
 }
 
 func (d BotData) validate() error {
@@ -89,6 +91,10 @@ func (d BotData) validate() error {
 		return fmt.Errorf("the minimum hourly rate must not be negative, got %v", d.MinHourlyRate)
 	case d.Now == nil:
 		return errors.New("the clock is not set")
+	case d.UpworkLoginURL != "" && d.UpworkLoginTimeout <= 0:
+		return fmt.Errorf("the Upwork login timeout must be above zero, got %s", d.UpworkLoginTimeout)
+	case d.UpworkLoginURL != "" && d.UpworkLoginFile == "":
+		return errors.New("the Upwork login file is not set")
 	}
 	return nil
 }
@@ -158,15 +164,24 @@ func NewBot(ctx context.Context, d BotData) (*Bot, error) {
 	poster := slackpost.NewPoster(slack.New(d.SlackBotToken, options...), slackHTTP, d.ChannelID)
 
 	background, cancel := context.WithCancel(ctx)
+	upworkLogin, loginPage, err := newUpworkLogin(d, poster, background)
+	if err != nil {
+		cancel()
+		closeDB(ctx, db)
+		return nil, err
+	}
 	return &Bot{
-		db: db,
+		db:          db,
+		upworkLogin: upworkLogin,
+		loginPage:   loginPage,
 		handler: controllerslack.NewHandler(controllerslack.HandlerData{
-			Sites:      sites,
-			Votes:      votes,
-			Poster:     poster,
-			ChannelID:  d.ChannelID,
-			OwnerID:    d.OwnerID,
-			Background: background,
+			Sites:       sites,
+			Votes:       votes,
+			Poster:      poster,
+			ChannelID:   d.ChannelID,
+			OwnerID:     d.OwnerID,
+			Background:  background,
+			UpworkLogin: upworkLogin,
 		}),
 		scheduler: scheduler.New(scheduler.Data{
 			Digest: usecase.NewDigest(usecase.DigestData{
@@ -191,6 +206,32 @@ func NewBot(ctx context.Context, d BotData) (*Bot, error) {
 		}),
 		cancel: cancel,
 	}, nil
+}
+
+// newUpworkLogin returns nil and a page that answers 404 when no login address is set.
+func newUpworkLogin(d BotData, poster *slackpost.Poster, background context.Context) (*service.UpworkLogin, http.Handler, error) {
+	if d.UpworkLoginURL == "" {
+		return nil, http.NotFoundHandler(), nil
+	}
+	newTab := d.NewUpworkTab
+	if newTab == nil {
+		newTab = func(ctx context.Context) (context.Context, upwork.IRemoteTab, context.CancelFunc) {
+			return upwork.NewRemoteChrome(ctx, d.Chrome)
+		}
+	}
+	logins := service.NewUpworkLogin(service.UpworkLoginData{
+		LoginURL:   d.UpworkLoginURL,
+		LoginFile:  d.UpworkLoginFile,
+		Timeout:    d.UpworkLoginTimeout,
+		NewTab:     newTab,
+		Poster:     poster,
+		Background: background,
+	})
+	page, err := controllerhttp.NewUpworkLogin(logins, d.UpworkLoginURL)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot serve the Upwork login page: %w", err)
+	}
+	return logins, page, nil
 }
 
 // agentRunAs takes the agent user when the bot runs as root; AgentHome replaces the home of the user.
@@ -226,8 +267,7 @@ func (b *Bot) ReactionRemoved(ctx context.Context, ev *slackevents.ReactionRemov
 
 // UpworkLoginPage serves the one-time login link, the remote view page and its live stream.
 func (b *Bot) UpworkLoginPage() http.Handler {
-	// contract stub: the login page comes with the implementation
-	return http.NotFoundHandler()
+	return b.loginPage
 }
 
 // Tick is one scheduler step: a due digest runs to its end before Tick returns.
@@ -254,9 +294,12 @@ func (b *Bot) runSchedule(ctx context.Context) {
 	}
 }
 
-// Close stops the answers still under way and closes the store.
+// Close stops the answers and the Upwork login still under way and closes the store.
 func (b *Bot) Close() error {
 	b.cancel()
+	if b.upworkLogin != nil {
+		b.upworkLogin.Close()
+	}
 	b.handler.Wait()
 	if err := b.db.Close(); err != nil {
 		return fmt.Errorf("cannot close the database: %w", err)

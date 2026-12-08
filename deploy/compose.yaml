@@ -10,7 +10,8 @@ services:
     # Docker's default profile plus user namespaces, which Chrome's sandbox needs.
     security_opt: ["seccomp=./chrome-seccomp.json"]
     # The version endpoint, for the deploy check of autopilot.
-    ports: ["18110:8080"]
+    # The Upwork login page, for the board's own `tailscale serve` only (README, section Upwork).
+    ports: ["18110:8080", "127.0.0.1:18111:8081"]
     volumes:
       - jobseeker-data:/data
       # Logins and site sessions: a mode 700 folder on the board, never in git.

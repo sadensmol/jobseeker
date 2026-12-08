@@ -15,7 +15,10 @@ import (
 	"github.com/sadensmol/jobseeker/internal/scheduler"
 )
 
-const shutdownTimeout = 10 * time.Second
+const (
+	shutdownTimeout    = 10 * time.Second
+	upworkLoginTimeout = 10 * time.Minute
+)
 
 // Handler serves the version and health endpoints. The deploy check reads /version.
 func Handler(version string) http.Handler {
@@ -48,6 +51,27 @@ func Serve(ctx context.Context, cfg config.Serve, version string) error {
 	}()
 	log.Ctx(ctx).Info().Msgf("jobseeker %s listens on %s", version, listener.Addr())
 
+	// the login page has its own port, which the board publishes on its loopback address only
+	var loginServer *http.Server
+	loginDone := make(chan error, 1) // never written while the login page is off
+	if bot != nil && cfg.UpworkLoginURL != "" {
+		loginListener, err := net.Listen("tcp", cfg.UpworkLoginAddr)
+		if err != nil {
+			closeBot(ctx, bot)
+			shutdown(ctx, server)
+			return fmt.Errorf("cannot listen on %s for the Upwork login page: %w", cfg.UpworkLoginAddr, err)
+		}
+		loginServer = &http.Server{
+			Handler:           bot.UpworkLoginPage(),
+			ReadHeaderTimeout: 5 * time.Second,
+			BaseContext:       func(net.Listener) context.Context { return ctx },
+		}
+		go func() {
+			loginDone <- loginServer.Serve(loginListener)
+		}()
+		log.Ctx(ctx).Info().Msgf("the Upwork login page listens on %s", loginListener.Addr())
+	}
+
 	botCtx, stopBot := context.WithCancel(ctx)
 	defer stopBot()
 	var botDone chan error // nil while the bot is off: its case never fires
@@ -62,6 +86,9 @@ func Serve(ctx context.Context, cfg config.Serve, version string) error {
 	select {
 	case err := <-done:
 		runErr = fmt.Errorf("the HTTP server stopped: %w", err)
+	case err := <-loginDone:
+		runErr = fmt.Errorf("the Upwork login page stopped: %w", err)
+		loginServer = nil
 	case err := <-botDone:
 		runErr = err
 		botDone = nil
@@ -72,6 +99,9 @@ func Serve(ctx context.Context, cfg config.Serve, version string) error {
 		if err := <-botDone; err != nil {
 			log.Ctx(ctx).Error().Err(err).Msg("the bot stopped with an error")
 		}
+	}
+	if loginServer != nil {
+		shutdown(ctx, loginServer)
 	}
 	closeBot(ctx, bot)
 	if runErr != nil {
@@ -148,7 +178,22 @@ func serveBotData(cfg config.Serve) (BotData, error) {
 		MinHourlyRate: cfg.MinHourlyRate,
 		JobTimeout:    cfg.JobTimeout,
 		Now:           time.Now,
+
+		UpworkLoginURL:     cfg.UpworkLoginURL,
+		UpworkLoginFile:    cfg.UpworkLoginFile,
+		UpworkLoginTimeout: upworkLoginTimeout,
+		Chrome:             cfg.Chrome,
 	}, nil
+}
+
+// shutdown stops a server whose error no longer matters, because another error is returned
+// or the server is not the one the deploy check reads.
+func shutdown(ctx context.Context, server *http.Server) {
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Ctx(ctx).Error().Err(err).Msg("cannot stop an HTTP server")
+	}
 }
 
 func closeBot(ctx context.Context, bot *Bot) {

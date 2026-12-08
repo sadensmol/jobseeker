@@ -5,27 +5,31 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
 	"github.com/rs/zerolog/log"
+	"github.com/slack-go/slack"
 
 	"github.com/sadensmol/jobseeker/internal/config"
+	"github.com/sadensmol/jobseeker/internal/slackpost"
 	"github.com/sadensmol/jobseeker/internal/upwork"
 )
 
 const (
-	loginTimeout = 10 * time.Minute
-	searchPause  = 5 * time.Second
-	loginNeeded  = "the Upwork login is missing or expired: run make upwork-login on your computer"
+	loginTimeout   = 10 * time.Minute
+	searchPause    = 5 * time.Second
+	loginNeeded    = "the Upwork login is missing or expired: run /upwork connect in Slack"
+	newLoginNotice = "Upwork needs a new login: run /upwork connect."
+	slackTimeout   = 30 * time.Second
 )
 
 // upworkDeps holds what the upwork commands start a browser with, so tests can replace it.
 type upworkDeps struct {
 	login      func(ctx context.Context, out string, timeout time.Duration) error
 	newBrowser func(ctx context.Context, execPath string) (upwork.IBrowser, context.CancelFunc)
-	// notify posts text to the Slack channel; nil posts nothing. Contract stub: not called yet.
-	notify     func(ctx context.Context, text string) error
+	notify     func(ctx context.Context, text string) error // posts to the Slack channel; nil posts nothing
 }
 
 var chromeDeps = upworkDeps{
@@ -33,6 +37,25 @@ var chromeDeps = upworkDeps{
 	newBrowser: func(ctx context.Context, execPath string) (upwork.IBrowser, context.CancelFunc) {
 		return upwork.NewChrome(ctx, execPath)
 	},
+	notify: notifySlack,
+}
+
+// notifySlack posts text to the bot's channel. Without the Slack keys it posts nothing.
+func notifySlack(ctx context.Context, text string) error {
+	cfg, err := config.LoadUpwork()
+	if err != nil {
+		return err
+	}
+	if cfg.SlackBotToken == "" || cfg.SlackChannelID == "" {
+		log.Ctx(ctx).Warn().Msg("no Slack notice: SLACK_BOT_TOKEN or SLACK_CHANNEL_ID is not set")
+		return nil
+	}
+	httpClient := &http.Client{Timeout: slackTimeout}
+	poster := slackpost.NewPoster(slack.New(cfg.SlackBotToken, slack.OptionHTTPClient(httpClient)), httpClient, cfg.SlackChannelID)
+	if _, err := poster.Text(ctx, text); err != nil {
+		return fmt.Errorf("cannot post the notice: %w", err)
+	}
+	return nil
 }
 
 func runUpwork(args []string, deps upworkDeps) int {
@@ -63,8 +86,7 @@ func searchUpwork(ctx context.Context, deps upworkDeps) int {
 	}
 	session, err := upwork.LoadSession(cfg.LoginFile, cfg.CacheFile)
 	if errors.Is(err, upwork.ErrNoSession) {
-		fmt.Fprintln(os.Stderr, loginNeeded)
-		return 1
+		return askForLogin(ctx, deps)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -75,8 +97,7 @@ func searchUpwork(ctx context.Context, deps upworkDeps) int {
 	defer closeBrowser()
 	jobs, cookies, err := upwork.Search(ctx, upwork.SearchData{Browser: browser, Session: session, Queries: cfg.Queries, Pause: searchPause})
 	if errors.Is(err, upwork.ErrLoggedOut) {
-		fmt.Fprintln(os.Stderr, loginNeeded)
-		return 1
+		return askForLogin(ctx, deps)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -94,4 +115,16 @@ func searchUpwork(ctx context.Context, deps upworkDeps) int {
 		log.Ctx(ctx).Warn().Err(err).Msgf("cannot keep the refreshed Upwork login")
 	}
 	return 0
+}
+
+// askForLogin prints the login message and posts the notice; it always exits 1.
+func askForLogin(ctx context.Context, deps upworkDeps) int {
+	fmt.Fprintln(os.Stderr, loginNeeded)
+	if deps.notify == nil {
+		return 1
+	}
+	if err := deps.notify(ctx, newLoginNotice); err != nil {
+		log.Ctx(ctx).Warn().Err(err).Msg("cannot tell the owner in Slack that Upwork needs a new login")
+	}
+	return 1
 }

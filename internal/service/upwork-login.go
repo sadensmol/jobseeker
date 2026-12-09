@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -25,11 +26,15 @@ const (
 	UpworkNotInTimeText = "The Upwork login did not finish in time. Run /upwork connect again."
 	upworkFailedText    = "The Upwork login failed. See the logs."
 	upworkEndedText     = "This Upwork login has ended."
+	upworkNoTunnelText  = "Cannot open the Upwork login link. See the logs."
 	secretBytes         = 32
 )
 
 type UpworkLoginData struct {
-	LoginURL   string // the https origin of the login page
+	LoginURL string // the https origin of the login page; empty with OpenTunnel
+	// OpenTunnel opens the tunnel of one login, which lives until ctx ends, and returns its
+	// https origin. Nil: the page is on LoginURL.
+	OpenTunnel func(ctx context.Context) (string, error)
 	LoginFile  string
 	Timeout    time.Duration // how long the link waits for Start, and then how long the login may take
 	NewTab     func(ctx context.Context) (context.Context, upwork.IRemoteTab, context.CancelFunc)
@@ -50,7 +55,8 @@ type UpworkLogin struct {
 type upworkLoginState int
 
 const (
-	upworkLoginWaiting upworkLoginState = iota
+	upworkLoginOpening upworkLoginState = iota // its tunnel opens
+	upworkLoginWaiting
 	upworkLoginRunning
 	upworkLoginEnded
 )
@@ -67,6 +73,7 @@ type upworkLoginRun struct {
 	finished    chan struct{}
 
 	state      upworkLoginState
+	baseURL    string // empty while the tunnel opens
 	cookie     [sha256.Size]byte
 	tabCtx     context.Context
 	tab        upwork.IRemoteTab
@@ -99,11 +106,24 @@ func NewUpworkLogin(d UpworkLoginData) *UpworkLogin {
 	return &UpworkLogin{d: d}
 }
 
-func (l *UpworkLogin) Timeout() time.Duration {
-	return l.d.Timeout
+// LinkText is the owner's private message with the one-time link.
+func (l *UpworkLogin) LinkText(link string) string {
+	return fmt.Sprintf("Open this link to log in to Upwork. It works once and expires in %s: %s", durationText(l.d.Timeout), link)
+}
+
+// durationText writes whole minutes as words, such as "10 minutes".
+func durationText(d time.Duration) string {
+	switch {
+	case d == time.Minute:
+		return "1 minute"
+	case d > 0 && d%time.Minute == 0:
+		return fmt.Sprintf("%d minutes", d/time.Minute)
+	}
+	return d.String()
 }
 
 // Start ends the current login without an answer and makes a new one-time link.
+// Through a tunnel the link is "": it comes later to responseURL, once the tunnel is open.
 // responseURL gets the answer when the new login ends.
 func (l *UpworkLogin) Start(ctx context.Context, responseURL string) (string, error) {
 	secret, hash, err := newSecret()
@@ -120,6 +140,9 @@ func (l *UpworkLogin) Start(ctx context.Context, responseURL string) (string, er
 		ended:       make(chan struct{}),
 		finished:    make(chan struct{}),
 	}
+	if l.d.OpenTunnel == nil {
+		r.state, r.baseURL = upworkLoginWaiting, l.d.LoginURL
+	}
 	l.mu.Lock()
 	if l.closed {
 		l.mu.Unlock()
@@ -133,9 +156,32 @@ func (l *UpworkLogin) Start(ctx context.Context, responseURL string) (string, er
 		old.cancel()
 		<-old.finished
 	}
-	l.runs.Go(func() { l.wait(r) })
+	l.runs.Go(func() { l.wait(r, secret) })
+	if l.d.OpenTunnel != nil {
+		log.Ctx(ctx).Info().Msg("opening the tunnel of a new Upwork login")
+		return "", nil
+	}
 	log.Ctx(ctx).Info().Msgf("made an Upwork login link; it works until %s", time.Now().Add(l.d.Timeout).UTC().Format(time.RFC3339))
-	return fmt.Sprintf("%s%s/%s", strings.TrimSuffix(l.d.LoginURL, "/"), UpworkLoginPath, secret), nil
+	return linkOn(l.d.LoginURL, secret), nil
+}
+
+func linkOn(baseURL, secret string) string {
+	return fmt.Sprintf("%s%s/%s", strings.TrimSuffix(baseURL, "/"), UpworkLoginPath, secret)
+}
+
+// Origin is the web origin of the current login's page, such as https://name.trycloudflare.com;
+// "" without a login or while its tunnel opens.
+func (l *UpworkLogin) Origin() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.run == nil || l.run.baseURL == "" {
+		return ""
+	}
+	u, err := url.Parse(l.run.baseURL)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s://%s", u.Scheme, u.Host)
 }
 
 // Waiting reports whether secret is the link of the login that waits for Start.
@@ -205,8 +251,24 @@ func (l *UpworkLogin) Close() {
 	l.runs.Wait()
 }
 
-// wait waits for Start until the timeout, then runs the login on the board browser.
-func (l *UpworkLogin) wait(r *upworkLoginRun) {
+// tunnelError is a login that ended because its tunnel did not open.
+type tunnelError struct{ err error }
+
+func (e tunnelError) Error() string {
+	return fmt.Sprintf("cannot open the Upwork login tunnel: %s", e.err)
+}
+
+func (e tunnelError) Unwrap() error { return e.err }
+
+// wait opens the login's tunnel when there is one and sends the link, waits for Start until
+// the timeout, then runs the login on the board browser.
+func (l *UpworkLogin) wait(r *upworkLoginRun, secret string) {
+	if l.d.OpenTunnel != nil {
+		if err := l.openTunnel(r, secret); err != nil {
+			l.end(r, err)
+			return
+		}
+	}
 	timer := time.NewTimer(l.d.Timeout)
 	defer timer.Stop()
 	select {
@@ -221,6 +283,31 @@ func (l *UpworkLogin) wait(r *upworkLoginRun) {
 		}
 	}
 	l.end(r, upwork.LoginOnTab(r.tabCtx, r.tab, l.d.LoginFile, l.d.Timeout))
+}
+
+// openTunnel opens the tunnel on r.ctx, so it closes when the login ends, and sends the
+// link privately. The link window starts with that message.
+func (l *UpworkLogin) openTunnel(r *upworkLoginRun, secret string) error {
+	baseURL, err := l.d.OpenTunnel(r.ctx)
+	if err != nil {
+		if r.ctx.Err() != nil {
+			return r.ctx.Err()
+		}
+		return tunnelError{err: err}
+	}
+	l.mu.Lock()
+	if err := r.ctx.Err(); err != nil {
+		// a newer login or the bot's stop came while the tunnel opened
+		l.mu.Unlock()
+		return err
+	}
+	r.state, r.baseURL = upworkLoginWaiting, baseURL
+	l.mu.Unlock()
+	log.Ctx(r.ctx).Info().Msgf("made an Upwork login link on %s; it works until %s", baseURL, time.Now().Add(l.d.Timeout).UTC().Format(time.RFC3339))
+	if err := l.d.Poster.Reply(l.d.Background, r.responseURL, l.LinkText(linkOn(baseURL, secret))); err != nil {
+		log.Ctx(r.ctx).Error().Err(err).Msg("cannot send the Upwork login link")
+	}
+	return nil
 }
 
 // expire ends a login whose link was not used; false means Start came first.
@@ -244,6 +331,9 @@ func (l *UpworkLogin) end(r *upworkLoginRun, err error) {
 	case r.ctx.Err() != nil:
 		text = upworkEndedText
 		log.Ctx(ctx).Info().Msg("the Upwork login ended: a newer login replaced it or the bot stopped")
+	case errors.As(err, new(tunnelError)):
+		reply, text = upworkNoTunnelText, upworkNoTunnelText
+		log.Ctx(ctx).Error().Err(err).Msg("the Upwork login did not start")
 	case errors.Is(err, context.DeadlineExceeded):
 		reply, text = UpworkNotInTimeText, UpworkNotInTimeText
 		log.Ctx(ctx).Info().Err(err).Msg("the Upwork login did not finish in time")

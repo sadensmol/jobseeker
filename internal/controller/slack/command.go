@@ -27,7 +27,8 @@ const (
 
 	upworkCommand = "/upwork"
 	upworkUsage   = "/upwork connect"
-	upworkOffText = "The Upwork login page is off: set JOBSEEKER_UPWORK_LOGIN_URL on the board."
+	upworkOffText = "The Upwork login page is off: set JOBSEEKER_CLOUDFLARED or JOBSEEKER_UPWORK_LOGIN_URL on the board."
+	onItsWayText  = "Opening a private Upwork login link. It comes here in a minute."
 )
 
 type SitesCommand struct{ Action, Arg string }
@@ -130,18 +131,10 @@ func (h *Handler) upwork(ctx context.Context, cmd slack.SlashCommand) string {
 		log.Ctx(ctx).Error().Err(err).Msg("/upwork connect failed")
 		return failedText
 	}
-	return fmt.Sprintf("Open this link to log in to Upwork. It works once and expires in %s: %s", durationText(h.d.UpworkLogin.Timeout()), link)
-}
-
-// durationText writes whole minutes as words, such as "10 minutes".
-func durationText(d time.Duration) string {
-	switch {
-	case d == time.Minute:
-		return "1 minute"
-	case d > 0 && d%time.Minute == 0:
-		return fmt.Sprintf("%d minutes", d/time.Minute)
+	if link == "" {
+		return onItsWayText
 	}
-	return d.String()
+	return h.d.UpworkLogin.LinkText(link)
 }
 
 func (h *Handler) list(ctx context.Context) string {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -40,17 +39,12 @@ var (
 // UpworkLogin serves the one-time link, the view of the board browser and its live stream.
 type UpworkLogin struct {
 	logins   *service.UpworkLogin
-	origin   string
 	upgrader websocket.Upgrader
 }
 
-// NewUpworkLogin serves the login page for loginURL, the https origin the owner opens.
-func NewUpworkLogin(logins *service.UpworkLogin, loginURL string) (http.Handler, error) {
-	u, err := url.Parse(loginURL)
-	if err != nil {
-		return nil, fmt.Errorf("cannot read the Upwork login page address: %w", err)
-	}
-	h := &UpworkLogin{logins: logins, origin: fmt.Sprintf("%s://%s", u.Scheme, u.Host)}
+// NewUpworkLogin serves the login page of logins; each login has its own web origin.
+func NewUpworkLogin(logins *service.UpworkLogin) http.Handler {
+	h := &UpworkLogin{logins: logins}
 	h.upgrader = websocket.Upgrader{CheckOrigin: h.sameOrigin}
 	mux := http.NewServeMux()
 	mux.HandleFunc(fmt.Sprintf("GET %s/{secret}", service.UpworkLoginPath), h.start)
@@ -58,7 +52,7 @@ func NewUpworkLogin(logins *service.UpworkLogin, loginURL string) (http.Handler,
 	mux.HandleFunc(fmt.Sprintf("GET %s", service.UpworkLoginPath), h.view)
 	mux.HandleFunc(fmt.Sprintf("GET %s/ws", service.UpworkLoginPath), h.stream)
 	mux.HandleFunc(fmt.Sprintf("GET %s/app.js", service.UpworkLoginPath), h.script)
-	return private(mux), nil
+	return private(mux)
 }
 
 // private keeps the pages out of caches, referrers and frames of other sites.
@@ -72,8 +66,10 @@ func private(next http.Handler) http.Handler {
 	})
 }
 
+// sameOrigin accepts only the origin of the current login's address.
 func (h *UpworkLogin) sameOrigin(r *http.Request) bool {
-	return strings.EqualFold(r.Header.Get("Origin"), h.origin)
+	origin := h.logins.Origin()
+	return origin != "" && strings.EqualFold(r.Header.Get("Origin"), origin)
 }
 
 // start shows the start page and keeps the link: link previews open it with GET too.

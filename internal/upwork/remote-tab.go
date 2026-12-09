@@ -3,6 +3,7 @@ package upwork
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
@@ -18,6 +19,8 @@ const (
 	minScreenSide = 320
 	maxScreenSide = 1920
 	stopTimeout   = 2 * time.Second
+	windowWidth   = 1280
+	windowHeight  = 900
 	// frameBuffer keeps the newest frames for a slow page; older frames are dropped.
 	frameBuffer = 2
 )
@@ -75,14 +78,33 @@ var remoteKeys = map[string]remoteKey{
 	"ArrowDown":  {code: "ArrowDown", virtualCode: 40},
 }
 
-// NewRemoteChrome prepares a headless browser tab at execPath (empty: search PATH) with
-// Chrome's sandbox on, as browserUser when root. Calls on the tab take the returned context.
-// The browser starts on the first call and stops with the returned cancel func.
+// NewRemoteChrome prepares a normal Chrome window at execPath (empty: search PATH) on a
+// private virtual screen, with Chrome's sandbox on, as browserUser when root. Calls on the
+// tab take the returned context. The screen starts now; Chrome starts on the first call.
+// The returned cancel func stops Chrome and the screen. When the screen cannot start,
+// Chrome never starts and every call fails with that cause.
 func NewRemoteChrome(ctx context.Context, execPath string) (context.Context, IRemoteTab, context.CancelFunc) {
 	opts, removeProfile := chromeOptions(ctx, execPath, systemOS)
-	browserCtx, _, cancel := newChromedpTab(ctx, opts...)
-	return browserCtx, chromedpRemoteTab{}, func() {
+	screen, screenErr := startDisplay(ctx, systemOS)
+	if screenErr == nil {
+		opts = append(opts,
+			chromedp.Flag("headless", false),
+			chromedp.Flag("hide-scrollbars", false),
+			chromedp.Flag("mute-audio", false),
+			chromedp.Flag("enable-automation", false),
+			chromedp.WindowSize(windowWidth, windowHeight),
+			chromedp.Env(screen.env()...),
+		)
+	}
+	browserCtx, tab, cancel := newChromedpTab(ctx, opts...)
+	if screenErr != nil {
+		tab.start.err = fmt.Errorf("cannot start the virtual screen: %w", screenErr)
+	}
+	return browserCtx, chromedpRemoteTab{chromedpTab: tab}, func() {
 		cancel()
+		if screen != nil {
+			screen.stop()
+		}
 		removeProfile()
 	}
 }
@@ -91,8 +113,11 @@ type chromedpRemoteTab struct {
 	chromedpTab
 }
 
-func (chromedpRemoteTab) Screencast(ctx context.Context, size ScreenSize) (<-chan []byte, error) {
+func (t chromedpRemoteTab) Screencast(ctx context.Context, size ScreenSize) (<-chan []byte, error) {
 	size = size.clamp()
+	if err := t.start.run(ctx); err != nil {
+		return nil, fmt.Errorf("cannot set the browser screen to %dx%d: %w", size.Width, size.Height, err)
+	}
 	if _, err := chromedp.Call(ctx, emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{
 		Width:             int64(size.Width),
 		Height:            int64(size.Height),
@@ -150,7 +175,18 @@ func keepNewest(frames chan []byte, frame []byte) {
 	frames <- frame
 }
 
-func (chromedpRemoteTab) Input(ctx context.Context, e InputEvent) error {
+func (t chromedpRemoteTab) Input(ctx context.Context, e InputEvent) error {
+	if e.Kind == InputKey {
+		if _, ok := remoteKeys[e.Key]; !ok {
+			return fmt.Errorf("the key %q is not allowed", e.Key)
+		}
+	}
+	if !slices.Contains([]InputKind{InputClick, InputScroll, InputText, InputKey}, e.Kind) {
+		return fmt.Errorf("unknown input kind %q", e.Kind)
+	}
+	if err := t.start.run(ctx); err != nil {
+		return fmt.Errorf("cannot pass a %s to the browser: %w", e.Kind, err)
+	}
 	switch e.Kind {
 	case InputClick:
 		for _, t := range []input.DispatchMouseEventType{input.DispatchMouseEventTypeMousePressed, input.DispatchMouseEventTypeMouseReleased} {

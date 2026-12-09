@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -63,14 +64,19 @@ type BotData struct {
 	AllowLoopback bool // tests serve feeds on 127.0.0.1
 	Now           func() time.Time
 
-	UpworkLoginURL     string // empty: the login page is off
+	// The Upwork login page is on with UpworkLoginURL or with OpenUpworkTunnel, never both.
+	UpworkLoginURL     string // a fixed https address of the login page
 	UpworkLoginFile    string
 	UpworkLoginTimeout time.Duration
 	Chrome             string
 	NewUpworkTab       func(ctx context.Context) (context.Context, upwork.IRemoteTab, context.CancelFunc) // nil: upwork.NewRemoteChrome
-	// OpenUpworkTunnel opens the tunnel of one login and returns its public https address;
-	// nil: no tunnel. Contract stub: not read yet.
+	// OpenUpworkTunnel opens the tunnel of one login, which lives until ctx ends, and
+	// returns its public https address.
 	OpenUpworkTunnel func(ctx context.Context) (string, error)
+}
+
+func (d BotData) upworkLoginOn() bool {
+	return d.UpworkLoginURL != "" || d.OpenUpworkTunnel != nil
 }
 
 type Bot struct {
@@ -94,9 +100,11 @@ func (d BotData) validate() error {
 		return fmt.Errorf("the minimum hourly rate must not be negative, got %v", d.MinHourlyRate)
 	case d.Now == nil:
 		return errors.New("the clock is not set")
-	case d.UpworkLoginURL != "" && d.UpworkLoginTimeout <= 0:
+	case d.UpworkLoginURL != "" && d.OpenUpworkTunnel != nil:
+		return errors.New("the Upwork login page takes a tunnel or a fixed address, not both")
+	case d.upworkLoginOn() && d.UpworkLoginTimeout <= 0:
 		return fmt.Errorf("the Upwork login timeout must be above zero, got %s", d.UpworkLoginTimeout)
-	case d.UpworkLoginURL != "" && d.UpworkLoginFile == "":
+	case d.upworkLoginOn() && d.UpworkLoginFile == "":
 		return errors.New("the Upwork login file is not set")
 	}
 	return nil
@@ -211,10 +219,15 @@ func NewBot(ctx context.Context, d BotData) (*Bot, error) {
 	}, nil
 }
 
-// newUpworkLogin returns nil and a page that answers 404 when no login address is set.
+// newUpworkLogin returns nil and a page that answers 404 without a tunnel or a login address.
 func newUpworkLogin(d BotData, poster *slackpost.Poster, background context.Context) (*service.UpworkLogin, http.Handler, error) {
-	if d.UpworkLoginURL == "" {
+	if !d.upworkLoginOn() {
 		return nil, http.NotFoundHandler(), nil
+	}
+	if d.UpworkLoginURL != "" {
+		if _, err := url.Parse(d.UpworkLoginURL); err != nil {
+			return nil, nil, fmt.Errorf("cannot serve the Upwork login page: %w", err)
+		}
 	}
 	newTab := d.NewUpworkTab
 	if newTab == nil {
@@ -224,17 +237,14 @@ func newUpworkLogin(d BotData, poster *slackpost.Poster, background context.Cont
 	}
 	logins := service.NewUpworkLogin(service.UpworkLoginData{
 		LoginURL:   d.UpworkLoginURL,
+		OpenTunnel: d.OpenUpworkTunnel,
 		LoginFile:  d.UpworkLoginFile,
 		Timeout:    d.UpworkLoginTimeout,
 		NewTab:     newTab,
 		Poster:     poster,
 		Background: background,
 	})
-	page, err := controllerhttp.NewUpworkLogin(logins, d.UpworkLoginURL)
-	if err != nil {
-		return nil, nil, fmt.Errorf("cannot serve the Upwork login page: %w", err)
-	}
-	return logins, page, nil
+	return logins, controllerhttp.NewUpworkLogin(logins), nil
 }
 
 // agentRunAs takes the agent user when the bot runs as root; AgentHome replaces the home of the user.

@@ -81,8 +81,10 @@ keys the bot stays off and logs `bot is off`; `/version` still answers.
 | `JOBSEEKER_HTTP_ADDR` | `:8080` | address of the version and health endpoints |
 | `JOBSEEKER_UPWORK_QUERIES` | none, required for `upwork search` | Comma-separated Upwork search queries |
 | `JOBSEEKER_UPWORK_LOGIN_FILE` | `/secrets/upwork-session.json`; the board sets `/data/upwork-login.json` | The Upwork login that `/upwork connect` writes |
-| `JOBSEEKER_UPWORK_LOGIN_URL` | empty: the login page is off | The https address of the Upwork login page, such as `https://<board>.<tailnet>.ts.net` |
-| `JOBSEEKER_UPWORK_LOGIN_ADDR` | `:8081` | Address of the Upwork login page; the board publishes it as `127.0.0.1:18111` |
+| `JOBSEEKER_CLOUDFLARED` | empty: no tunnel; the image sets `/usr/local/bin/cloudflared` | The program that opens a quick tunnel to the Upwork login page for each login |
+| `JOBSEEKER_LOGIN_CHROME` | `/usr/bin/google-chrome-stable` | The normal Chrome that the Upwork login shows on a virtual screen (Xvfb) |
+| `JOBSEEKER_UPWORK_LOGIN_URL` | empty | Only for your own https proxy in front of the login page; set it or the tunnel, not both |
+| `JOBSEEKER_UPWORK_LOGIN_ADDR` | `:8081` | Address of the Upwork login page; the tunnel reaches it at `127.0.0.1` in the container |
 | `JOBSEEKER_UPWORK_CACHE_FILE` | `/data/upwork-session.json` | Upwork's refreshed cookies after each good search |
 | `JOBSEEKER_CHROME` | `/headless-shell/headless-shell` | The headless browser of the image; empty searches `PATH` |
 
@@ -97,38 +99,38 @@ it waits 5 seconds between pages. The digest does not use it.
 
 The owner logs in himself from Slack; jobseeker never sees the password:
 
-1. Type `/upwork connect` in Slack. The bot answers only you, with a link that works once and
-   expires in 10 minutes.
-2. Open the link on your computer or phone and press **Start**. The page shows a headless
-   browser that runs on the board, on the Upwork login page. Tap a field, type in the box at
-   the bottom and press **Send**; the buttons send Enter, Tab and the other keys.
+1. Type `/upwork connect` in Slack. The bot answers only you that a link is on its way. It
+   opens a Cloudflare quick tunnel to its login page, and within a minute it sends you, privately,
+   a link on a new `https://<random name>.trycloudflare.com` address. The link works once and
+   expires in 10 minutes. It opens on any phone or computer, with no setup.
+2. Open the link and press **Start**. The bot starts a virtual screen (Xvfb) on the board and a
+   normal Google Chrome window on it, on the Upwork login page. The page shows that window live.
+   Tap a field, type in the box at the bottom and press **Send**; the buttons send Enter, Tab and
+   the other keys.
 3. When Upwork shows a logged-in page, jobseeker saves the Upwork cookies to
-   `/data/upwork-login.json` (root only, mode 600), closes the browser and answers
-   "Upwork is connected." The agents run as `jobseeker` and cannot read `/data`. Without a
-   login in 10 minutes it closes the browser and asks you to run `/upwork connect` again.
+   `/data/upwork-login.json` (root only, mode 600), closes Chrome, the screen and the tunnel,
+   and answers "Upwork is connected." The agents run as `jobseeker` and cannot read `/data`.
+   Without a login in 10 minutes it closes everything and asks you to run `/upwork connect` again.
 4. After each good search, jobseeker keeps Upwork's refreshed cookies in
    `/data/upwork-session.json`. The newer of the two files wins.
 
-A newer `/upwork connect` ends the older login and its link. When the login expires, the
-search ends with exit code 1 and posts "Upwork needs a new login: run /upwork connect." to
-the channel.
+A newer `/upwork connect` ends the older login, its link and its tunnel. When the tunnel does
+not open, the bot answers "Cannot open the Upwork login link. See the logs."; try again later.
+When the login expires, the search ends with exit code 1 and posts "Upwork needs a new login:
+run /upwork connect." to the channel.
 
-The login page has its own port. The board publishes it only on its own loopback address
-(`127.0.0.1:18111`), and Tailscale serves it with https to the devices of your tailnet. Set
-it up once on the board:
-
-1. `sudo tailscale serve --bg --https=443 http://127.0.0.1:18111`
-2. Put `JOBSEEKER_UPWORK_LOGIN_URL=https://<board>.<tailnet>.ts.net` into `~/jobseeker/.env`
-   and restart the stack. The bot refuses an address that is not https.
-3. Paste the new manifest in **App Manifest** and reinstall the Slack app, so it knows `/upwork`.
-4. Install Tailscale on your phone to connect from outside the home network.
+Each login has its own tunnel, which is public only while that login runs. Cloudflare ends the
+tunnel's TLS, so what you type passes through Cloudflare's servers. The tunnel program runs as
+the user `tunnel`, without the bot's tokens. The virtual screen takes no network connections,
+and only the user `browser` holds its key. After a manifest change, paste the new manifest in
+**App Manifest** and reinstall the Slack app, so it knows `/upwork`.
 
 If Upwork blocks the board browser, `jobseeker upwork login <file>` still opens a visible
 browser on your computer and writes the login to `<file>`; copy it to
 `/data/upwork-login.json` in the container (root only, mode 600).
 
-The image is built on `chromedp/headless-shell`, because Upwork's bot check blocks Debian's
-`chromium` package.
+The search runs on `chromedp/headless-shell`, because Upwork's bot check blocks Debian's
+`chromium` package. The login uses Google Chrome for arm64 from Google's package repository.
 
 Chrome runs with its sandbox on, as the user `browser`: never as root and never as the agent
 user. The sandbox needs user namespaces, which Docker's default seccomp profile blocks.

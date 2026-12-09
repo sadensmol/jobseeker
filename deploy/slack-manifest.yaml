@@ -8,6 +8,10 @@ features:
       description: Manage the job sites
       usage_hint: "list | add <feed url> | remove <id|url> | pause <id|url> | resume <id|url>"
       should_escape: false
+    - command: /upwork
+      description: Connect Upwork
+      usage_hint: "connect"
+      should_escape: false
 oauth_config:
   scopes:
     bot: [chat:write, commands, reactions:read, reactions:write]

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="robots" content="noindex">
+<title>Upwork login</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f4f4f4; }
+  #status { padding: 0.4rem 0.6rem; font-size: 0.9rem; }
+  #screen { display: block; width: 100%; touch-action: none; background: #fff; }
+  #bar { display: flex; flex-wrap: wrap; gap: 0.3rem; padding: 0.4rem; }
+  #bar input { flex: 1 1 10rem; font-size: 1rem; padding: 0.3rem; }
+  #bar button { font-size: 0.9rem; padding: 0.3rem 0.6rem; }
+</style>
+</head>
+<body>
+<div id="status">Connecting to the board browser…</div>
+<img id="screen" alt="The board browser">
+<form id="bar">
+  <input id="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Type here, then Send">
+  <button type="submit">Send</button>
+  <button type="button" data-key="Enter">Enter</button>
+  <button type="button" data-key="Backspace">⌫</button>
+  <button type="button" data-key="Tab">Tab</button>
+  <button type="button" data-key="Escape">Esc</button>
+  <button type="button" data-key="Delete">Del</button>
+  <button type="button" data-key="ArrowLeft">←</button>
+  <button type="button" data-key="ArrowRight">→</button>
+  <button type="button" data-key="ArrowUp">↑</button>
+  <button type="button" data-key="ArrowDown">↓</button>
+</form>
+<script src="/upwork/login/app.js"></script>
+</body>
+</html>

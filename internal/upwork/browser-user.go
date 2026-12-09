@@ -67,17 +67,9 @@ func chromeOptions(ctx context.Context, execPath string, sys browserOS) ([]chrom
 // prepareBrowserUser makes a profile folder owned by browserUser. The returned func
 // removes it.
 func prepareBrowserUser(sys browserOS) (browserProcess, func(), error) {
-	u, err := sys.lookupUser(browserUser)
+	u, credential, err := lookupBrowserUser(sys)
 	if err != nil {
-		return browserProcess{}, nil, fmt.Errorf("cannot find the user %q: %w", browserUser, err)
-	}
-	uid, err := strconv.ParseUint(u.Uid, 10, 32)
-	if err != nil {
-		return browserProcess{}, nil, fmt.Errorf("cannot parse uid %q of the user %q: %w", u.Uid, browserUser, err)
-	}
-	gid, err := strconv.ParseUint(u.Gid, 10, 32)
-	if err != nil {
-		return browserProcess{}, nil, fmt.Errorf("cannot parse gid %q of the user %q: %w", u.Gid, browserUser, err)
+		return browserProcess{}, nil, err
 	}
 	dir, err := sys.mkdirTemp("", "jobseeker-chrome-")
 	if err != nil {
@@ -88,15 +80,32 @@ func prepareBrowserUser(sys browserOS) (browserProcess, func(), error) {
 			log.Warn().Err(err).Msgf("cannot remove the Chrome profile folder %s", dir)
 		}
 	}
-	if err := sys.chown(dir, int(uid), int(gid)); err != nil {
+	if err := sys.chown(dir, int(credential.Uid), int(credential.Gid)); err != nil {
 		removeDir()
 		return browserProcess{}, nil, fmt.Errorf("cannot give the Chrome profile folder to the user %q: %w", browserUser, err)
 	}
 	return browserProcess{
 		profileDir: dir,
 		env:        []string{fmt.Sprintf("HOME=%s", u.HomeDir), "PATH=/usr/local/bin:/usr/bin:/bin"},
-		credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)},
+		credential: credential,
 	}, removeDir, nil
+}
+
+// lookupBrowserUser returns browserUser and the ids that a process takes to run as it.
+func lookupBrowserUser(sys browserOS) (*user.User, *syscall.Credential, error) {
+	u, err := sys.lookupUser(browserUser)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot find the user %q: %w", browserUser, err)
+	}
+	uid, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot parse uid %q of the user %q: %w", u.Uid, browserUser, err)
+	}
+	gid, err := strconv.ParseUint(u.Gid, 10, 32)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot parse gid %q of the user %q: %w", u.Gid, browserUser, err)
+	}
+	return u, &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}, nil
 }
 
 func (p browserProcess) options() []chromedp.ExecAllocatorOption {

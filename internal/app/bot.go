@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/slack-go/slack/slackevents"
 	"github.com/slack-go/slack/socketmode"
 
+	controllerhttp "github.com/sadensmol/jobseeker/internal/controller/http"
 	controllerslack "github.com/sadensmol/jobseeker/internal/controller/slack"
 	"github.com/sadensmol/jobseeker/internal/domain"
 	"github.com/sadensmol/jobseeker/internal/feed"
@@ -24,6 +26,7 @@ import (
 	"github.com/sadensmol/jobseeker/internal/scheduler"
 	"github.com/sadensmol/jobseeker/internal/service"
 	"github.com/sadensmol/jobseeker/internal/slackpost"
+	"github.com/sadensmol/jobseeker/internal/upwork"
 	"github.com/sadensmol/jobseeker/internal/usecase"
 )
 
@@ -60,13 +63,29 @@ type BotData struct {
 	JobTimeout    time.Duration
 	AllowLoopback bool // tests serve feeds on 127.0.0.1
 	Now           func() time.Time
+
+	// The Upwork login page is on with UpworkLoginURL or with OpenUpworkTunnel, never both.
+	UpworkLoginURL     string // a fixed https address of the login page
+	UpworkLoginFile    string
+	UpworkLoginTimeout time.Duration
+	Chrome             string
+	NewUpworkTab       func(ctx context.Context) (context.Context, upwork.IRemoteTab, context.CancelFunc) // nil: upwork.NewRemoteChrome
+	// OpenUpworkTunnel opens the tunnel of one login, which lives until ctx ends, and
+	// returns its public https address.
+	OpenUpworkTunnel func(ctx context.Context) (string, error)
+}
+
+func (d BotData) upworkLoginOn() bool {
+	return d.UpworkLoginURL != "" || d.OpenUpworkTunnel != nil
 }
 
 type Bot struct {
-	db        *sql.DB
-	handler   *controllerslack.Handler
-	scheduler *scheduler.Scheduler
-	cancel    context.CancelFunc
+	db          *sql.DB
+	handler     *controllerslack.Handler
+	scheduler   *scheduler.Scheduler
+	upworkLogin *service.UpworkLogin // nil: the login page is off
+	loginPage   http.Handler
+	cancel      context.CancelFunc
 }
 
 func (d BotData) validate() error {
@@ -81,6 +100,12 @@ func (d BotData) validate() error {
 		return fmt.Errorf("the minimum hourly rate must not be negative, got %v", d.MinHourlyRate)
 	case d.Now == nil:
 		return errors.New("the clock is not set")
+	case d.UpworkLoginURL != "" && d.OpenUpworkTunnel != nil:
+		return errors.New("the Upwork login page takes a tunnel or a fixed address, not both")
+	case d.upworkLoginOn() && d.UpworkLoginTimeout <= 0:
+		return fmt.Errorf("the Upwork login timeout must be above zero, got %s", d.UpworkLoginTimeout)
+	case d.upworkLoginOn() && d.UpworkLoginFile == "":
+		return errors.New("the Upwork login file is not set")
 	}
 	return nil
 }
@@ -150,15 +175,24 @@ func NewBot(ctx context.Context, d BotData) (*Bot, error) {
 	poster := slackpost.NewPoster(slack.New(d.SlackBotToken, options...), slackHTTP, d.ChannelID)
 
 	background, cancel := context.WithCancel(ctx)
+	upworkLogin, loginPage, err := newUpworkLogin(d, poster, background)
+	if err != nil {
+		cancel()
+		closeDB(ctx, db)
+		return nil, err
+	}
 	return &Bot{
-		db: db,
+		db:          db,
+		upworkLogin: upworkLogin,
+		loginPage:   loginPage,
 		handler: controllerslack.NewHandler(controllerslack.HandlerData{
-			Sites:      sites,
-			Votes:      votes,
-			Poster:     poster,
-			ChannelID:  d.ChannelID,
-			OwnerID:    d.OwnerID,
-			Background: background,
+			Sites:       sites,
+			Votes:       votes,
+			Poster:      poster,
+			ChannelID:   d.ChannelID,
+			OwnerID:     d.OwnerID,
+			Background:  background,
+			UpworkLogin: upworkLogin,
 		}),
 		scheduler: scheduler.New(scheduler.Data{
 			Digest: usecase.NewDigest(usecase.DigestData{
@@ -183,6 +217,34 @@ func NewBot(ctx context.Context, d BotData) (*Bot, error) {
 		}),
 		cancel: cancel,
 	}, nil
+}
+
+// newUpworkLogin returns nil and a page that answers 404 without a tunnel or a login address.
+func newUpworkLogin(d BotData, poster *slackpost.Poster, background context.Context) (*service.UpworkLogin, http.Handler, error) {
+	if !d.upworkLoginOn() {
+		return nil, http.NotFoundHandler(), nil
+	}
+	if d.UpworkLoginURL != "" {
+		if _, err := url.Parse(d.UpworkLoginURL); err != nil {
+			return nil, nil, fmt.Errorf("cannot serve the Upwork login page: %w", err)
+		}
+	}
+	newTab := d.NewUpworkTab
+	if newTab == nil {
+		newTab = func(ctx context.Context) (context.Context, upwork.IRemoteTab, context.CancelFunc) {
+			return upwork.NewRemoteChrome(ctx, d.Chrome)
+		}
+	}
+	logins := service.NewUpworkLogin(service.UpworkLoginData{
+		LoginURL:   d.UpworkLoginURL,
+		OpenTunnel: d.OpenUpworkTunnel,
+		LoginFile:  d.UpworkLoginFile,
+		Timeout:    d.UpworkLoginTimeout,
+		NewTab:     newTab,
+		Poster:     poster,
+		Background: background,
+	})
+	return logins, controllerhttp.NewUpworkLogin(logins), nil
 }
 
 // agentRunAs takes the agent user when the bot runs as root; AgentHome replaces the home of the user.
@@ -216,6 +278,11 @@ func (b *Bot) ReactionRemoved(ctx context.Context, ev *slackevents.ReactionRemov
 	return b.handler.ReactionRemoved(ctx, ev)
 }
 
+// UpworkLoginPage serves the one-time login link, the remote view page and its live stream.
+func (b *Bot) UpworkLoginPage() http.Handler {
+	return b.loginPage
+}
+
 // Tick is one scheduler step: a due digest runs to its end before Tick returns.
 func (b *Bot) Tick(ctx context.Context) {
 	b.scheduler.Tick(ctx)
@@ -240,9 +307,12 @@ func (b *Bot) runSchedule(ctx context.Context) {
 	}
 }
 
-// Close stops the answers still under way and closes the store.
+// Close stops the answers and the Upwork login still under way and closes the store.
 func (b *Bot) Close() error {
 	b.cancel()
+	if b.upworkLogin != nil {
+		b.upworkLogin.Close()
+	}
 	b.handler.Wait()
 	if err := b.db.Close(); err != nil {
 		return fmt.Errorf("cannot close the database: %w", err)

@@ -1,0 +1,22 @@
+#!/bin/sh
+# Fake cloudflared: records how it was started next to itself; a "mode" file next to it picks the behaviour.
+dir=$(dirname "$0")
+printf '%s\n' "$*" > "$dir/args"
+env > "$dir/env"
+echo $$ > "$dir/pid"
+mode=$(cat "$dir/mode" 2>/dev/null)
+case "$mode" in
+fail)
+	echo "INF Requesting new quick Tunnel on trycloudflare.com..." >&2
+	echo "ERR failed to request quick Tunnel: 429 Too Many Requests" >&2
+	exit 1
+	;;
+silent)
+	exec sleep 600
+	;;
+esac
+echo "INF Thank you for trying Cloudflare Tunnel. By using it you agree to https://www.cloudflare.com/website-terms/" >&2
+echo "INF Requesting new quick Tunnel on trycloudflare.com..." >&2
+echo "INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |" >&2
+echo "INF |  https://qa-fresh-tunnel-name.trycloudflare.com                                           |" >&2
+exec sleep 600

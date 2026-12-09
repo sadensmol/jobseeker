@@ -1,0 +1,13 @@
+#!/bin/sh
+# Fake xauth: writes a cookie file for "-f <file> add <display> . <cookie>".
+dir=${0%/*}
+printf '%s\n' "$*" > "$dir/xauth-args"
+while [ $# -gt 0 ]; do
+	if [ "$1" = "-f" ]; then
+		umask 077
+		printf 'qa-cookie\n' > "$2"
+		exit 0
+	fi
+	shift
+done
+exit 0

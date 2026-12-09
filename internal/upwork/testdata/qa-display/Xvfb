@@ -1,0 +1,6 @@
+#!/bin/sh
+# Fake Xvfb: records its arguments and pid next to itself and runs until it is stopped.
+dir=${0%/*}
+printf '%s\n' "$*" > "$dir/xvfb-args"
+echo $$ > "$dir/xvfb-pid"
+exec /bin/sleep 600

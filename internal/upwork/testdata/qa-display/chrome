@@ -1,0 +1,9 @@
+#!/bin/sh
+# Fake Chrome: records its arguments and environment next to itself, then fails like a browser that cannot start.
+dir=${0%/*}
+: > "$dir/chrome-args"
+for arg in "$@"; do
+	printf '%s\n' "$arg" >> "$dir/chrome-args"
+done
+/usr/bin/env > "$dir/chrome-env"
+exit 1

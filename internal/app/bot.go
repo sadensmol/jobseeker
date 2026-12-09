@@ -68,6 +68,9 @@ type BotData struct {
 	UpworkLoginTimeout time.Duration
 	Chrome             string
 	NewUpworkTab       func(ctx context.Context) (context.Context, upwork.IRemoteTab, context.CancelFunc) // nil: upwork.NewRemoteChrome
+	// OpenUpworkTunnel opens the tunnel of one login and returns its public https address;
+	// nil: no tunnel. Contract stub: not read yet.
+	OpenUpworkTunnel func(ctx context.Context) (string, error)
 }
 
 type Bot struct {

@@ -41,6 +41,10 @@ type Serve struct {
 	UpworkLoginURL  string        `env:"JOBSEEKER_UPWORK_LOGIN_URL"` // empty: the Upwork login page is off
 	UpworkLoginFile string        `env:"JOBSEEKER_UPWORK_LOGIN_FILE" envDefault:"/secrets/upwork-session.json"`
 	Chrome          string        `env:"JOBSEEKER_CHROME" envDefault:"/headless-shell/headless-shell"`
+
+	// contract stub: the env tags come with the implementation
+	LoginChrome string // the normal Chrome of the Upwork login
+	Cloudflared string // empty: no tunnel
 }
 
 func Load() (Serve, error) {

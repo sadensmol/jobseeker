@@ -13,6 +13,7 @@ import (
 
 	"github.com/sadensmol/jobseeker/internal/config"
 	"github.com/sadensmol/jobseeker/internal/scheduler"
+	"github.com/sadensmol/jobseeker/internal/service"
 	"github.com/sadensmol/jobseeker/internal/tunnel"
 )
 
@@ -20,7 +21,14 @@ const (
 	shutdownTimeout    = 10 * time.Second
 	upworkLoginTimeout = 10 * time.Minute
 	tunnelWait         = time.Minute
+	// a new quick tunnel's host takes up to some minutes to reach public DNS
+	tunnelReadyWait     = 3 * time.Minute
+	tunnelReadyInterval = 2 * time.Second
 )
+
+// publicResolvers must all know a tunnel's host before its link is posted: the owner's device asks
+// a public resolver, and a miss there stays cached.
+var publicResolvers = []string{"1.1.1.1:53", "8.8.8.8:53"}
 
 // Handler serves the version and health endpoints. The deploy check reads /version.
 func Handler(version string) http.Handler {
@@ -205,7 +213,17 @@ func loginTunnel(cfg config.Serve) (func(ctx context.Context) (string, error), e
 	}
 	origin := fmt.Sprintf("http://127.0.0.1:%s", port)
 	return func(ctx context.Context) (string, error) {
-		return tunnel.Open(ctx, tunnel.OpenData{Bin: cfg.Cloudflared, Origin: origin, Wait: tunnelWait})
+		address, err := tunnel.Open(ctx, tunnel.OpenData{Bin: cfg.Cloudflared, Origin: origin, Wait: tunnelWait})
+		if err != nil {
+			return "", err
+		}
+		// the owner opens the link at once: post it only when public DNS knows the host and the page answers
+		if err := tunnel.Ready(ctx, address, tunnel.ReadyData{
+			Path: service.UpworkLoginReadyPath, Resolvers: publicResolvers, Wait: tunnelReadyWait, Interval: tunnelReadyInterval,
+		}); err != nil {
+			return "", err
+		}
+		return address, nil
 	}, nil
 }
 

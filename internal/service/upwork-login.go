@@ -22,6 +22,9 @@ import (
 
 const (
 	UpworkLoginPath     = "/upwork/login"
+	// UpworkLoginReadyPath answers 200 on the login page's server; the bot probes it through a
+	// new tunnel before it posts the link.
+	UpworkLoginReadyPath = UpworkLoginPath + "/ready"
 	UpworkConnectedText = "Upwork is connected."
 	UpworkNotInTimeText = "The Upwork login did not finish in time. Run /upwork connect again."
 	upworkFailedText    = "The Upwork login failed. See the logs."

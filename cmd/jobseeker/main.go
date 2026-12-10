@@ -16,7 +16,7 @@ import (
 
 var version = "dev"
 
-const usage = "usage: jobseeker version | serve | profile show | profile set-notes <file|-> | upwork login <file> | upwork search"
+const usage = "usage: jobseeker version | serve | profile show | profile set-notes <file|-> | upwork login <file> | upwork import <file> | upwork search"
 
 func main() {
 	os.Exit(run(os.Args[1:]))

@@ -84,7 +84,7 @@ func TestRunUpworkWithUnknownCommandPrintsUsage(t *testing.T) {
 	code, _, stderr := runCaptured(t, "upwork", "logout")
 
 	assert.Equal(t, 2, code)
-	assert.Contains(t, stderr, "upwork login <file> | upwork search")
+	assert.Contains(t, stderr, "upwork login <file> | upwork import <file> | upwork search")
 }
 
 func TestRunUpworkSearchWithoutLoginAsksForLogin(t *testing.T) {

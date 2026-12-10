@@ -18,7 +18,10 @@ import (
 )
 
 const (
-	loginTimeout   = 10 * time.Minute
+	// defaultUpworkLoginFile mirrors config's envDefault for JOBSEEKER_UPWORK_LOGIN_FILE; import
+	// reads the env itself so it needs none of the rest of the Upwork config.
+	defaultUpworkLoginFile = "/secrets/upwork-session.json"
+	loginTimeout           = 10 * time.Minute
 	searchPause    = 5 * time.Second
 	loginNeeded    = "the Upwork login is missing or expired: run /upwork connect in Slack"
 	newLoginNotice = "Upwork needs a new login: run /upwork connect."
@@ -85,10 +88,11 @@ func runUpwork(args []string, deps upworkDeps) int {
 // reads the session JSON (the Session shape), keeps only the Upwork cookies, and writes it to
 // the login file.
 func importSession(path string) int {
-	cfg, err := config.LoadUpwork()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
+	// import needs only the login-file path, not the rest of the Upwork config (queries), so a
+	// login can be installed before the queries are set.
+	loginFile := os.Getenv("JOBSEEKER_UPWORK_LOGIN_FILE")
+	if loginFile == "" {
+		loginFile = defaultUpworkLoginFile
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -105,7 +109,7 @@ func importSession(path string) int {
 		fmt.Fprintln(os.Stderr, fmt.Errorf("the session file %s holds no Upwork cookies", path))
 		return 1
 	}
-	if err := upwork.SaveSession(cfg.LoginFile, session); err != nil {
+	if err := upwork.SaveSession(loginFile, session); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}

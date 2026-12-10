@@ -68,6 +68,8 @@ func runUpwork(args []string, deps upworkDeps) int {
 			return 1
 		}
 		return 0
+	case len(args) == 2 && args[0] == "import":
+		return importSession(args[1])
 	case len(args) == 1 && args[0] == "search":
 		ctx, stop := commandContext()
 		defer stop()
@@ -76,6 +78,39 @@ func runUpwork(args []string, deps upworkDeps) int {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
+}
+
+// importSession installs an Upwork login that was exported from a browser already logged in
+// to Upwork, so the board needs no login browser of its own, which Cloudflare blocks. It
+// reads the session JSON (the Session shape), keeps only the Upwork cookies, and writes it to
+// the login file.
+func importSession(path string) int {
+	cfg, err := config.LoadUpwork()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, fmt.Errorf("cannot read the session file %s: %w", path, err))
+		return 1
+	}
+	var s upwork.Session
+	if err := json.Unmarshal(data, &s); err != nil {
+		fmt.Fprintln(os.Stderr, fmt.Errorf("cannot decode the session file %s: %w", path, err))
+		return 1
+	}
+	session := upwork.NewSession(s.Cookies, time.Now().UTC())
+	if len(session.Cookies) == 0 {
+		fmt.Fprintln(os.Stderr, fmt.Errorf("the session file %s holds no Upwork cookies", path))
+		return 1
+	}
+	if err := upwork.SaveSession(cfg.LoginFile, session); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Printf("installed the Upwork login: %d cookies\n", len(session.Cookies))
+	return 0
 }
 
 func searchUpwork(ctx context.Context, deps upworkDeps) int {

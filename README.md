@@ -80,7 +80,7 @@ keys the bot stays off and logs `bot is off`; `/version` still answers.
 | `JOBSEEKER_LOG_LEVEL` | `info` | `debug` for more detail |
 | `JOBSEEKER_HTTP_ADDR` | `:8080` | address of the version and health endpoints |
 | `JOBSEEKER_UPWORK_QUERIES` | none, required for `upwork search` | Comma-separated Upwork search queries |
-| `JOBSEEKER_UPWORK_LOGIN_FILE` | `/secrets/upwork-session.json`; the board sets `/data/upwork-login.json` | The Upwork login that `/upwork connect` writes |
+| `JOBSEEKER_UPWORK_LOGIN_FILE` | `/secrets/upwork-session.json`; the board sets `/data/upwork-login.json` | The Upwork login that `/upwork connect` or `upwork import` writes |
 | `JOBSEEKER_CLOUDFLARED` | empty: no tunnel; the image sets `/usr/local/bin/cloudflared` | The program that opens a quick tunnel to the Upwork login page for each login |
 | `JOBSEEKER_LOGIN_CHROME` | `/usr/bin/google-chrome-stable` | The normal Chrome that the Upwork login shows on a virtual screen (Xvfb) |
 | `JOBSEEKER_UPWORK_LOGIN_URL` | empty | Only for your own https proxy in front of the login page; set it or the tunnel, not both |
@@ -95,7 +95,8 @@ Check key names only, never values: `cut -d= -f1 ~/jobseeker/.env`.
 `jobseeker upwork search` opens the newest-first Upwork job search for each query in a
 headless browser, with the owner's Upwork login. It prints each job once, as one JSON line:
 `docker exec jobseeker jobseeker upwork search`. It never uses Upwork's internal APIs, and
-it waits 5 seconds between pages. The digest does not use it.
+it waits 5 seconds between pages. The digest does not use it. `jobseeker upwork import <file>`
+installs a login exported from a browser (see *Import a login from your own browser*).
 
 The owner logs in himself from Slack; jobseeker never sees the password:
 
@@ -125,9 +126,30 @@ the user `tunnel`, without the bot's tokens. The virtual screen takes no network
 and only the user `browser` holds its key. After a manifest change, paste the new manifest in
 **App Manifest** and reinstall the Slack app, so it knows `/upwork`.
 
-If Upwork blocks the board browser, `jobseeker upwork login <file>` still opens a visible
-browser on your computer and writes the login to `<file>`; copy it to
-`/data/upwork-login.json` in the container (root only, mode 600).
+### Import a login from your own browser (MUST FOLLOW when Cloudflare blocks the board)
+
+Cloudflare's bot check blocks the board's browser: the `/upwork connect` login window shows
+"Verification failed", and even with a valid login the `headless-shell` search is sent to a
+challenge. The board browser is fingerprinted as a bot, so the tunnel login above is not
+reliable. The reliable way to connect is to take the session from a browser that is already
+logged in to Upwork as a person:
+
+1. Log in to Upwork in your own browser, so you pass Cloudflare as a human.
+2. Export that tab's Upwork cookies as a session file, the `Session` shape
+   (`{"saved_at": "<RFC3339>", "cookies": [{"name","value","domain","path","secure","http_only","expires"}]}`).
+   Keep the `.upwork.com` cookies; the Cloudflare cookies (`cf_clearance`, `__cf_bm`,
+   `_cfuvid`) are dropped on import, so they may stay in.
+3. Install it on the board:
+   `docker exec -i jobseeker jobseeker upwork import /dev/stdin < session.json`
+   (or copy the file in and pass its path). It keeps only the Upwork cookies and writes
+   `/data/upwork-login.json` (root only, mode 600). No board browser, no tunnel, no Cloudflare.
+
+The session's own cookies carry the auth; its Cloudflare clearance is not copied and would
+not transfer anyway, so the board's `headless-shell` search can still hit Cloudflare. Making
+that search pass reliably is a separate, open problem (the board browser's fingerprint).
+
+`jobseeker upwork login <file>` instead opens a visible browser on your computer and writes
+the login to `<file>`, which you then `import`.
 
 The search runs on `chromedp/headless-shell`, because Upwork's bot check blocks Debian's
 `chromium` package. The login uses Google Chrome for arm64 from Google's package repository.

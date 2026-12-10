@@ -52,6 +52,10 @@ func NewUpworkLogin(logins *service.UpworkLogin) http.Handler {
 	mux.HandleFunc(fmt.Sprintf("GET %s", service.UpworkLoginPath), h.view)
 	mux.HandleFunc(fmt.Sprintf("GET %s/ws", service.UpworkLoginPath), h.stream)
 	mux.HandleFunc(fmt.Sprintf("GET %s/app.js", service.UpworkLoginPath), h.script)
+	// the bot probes it through a new tunnel before it posts the link
+	mux.HandleFunc(fmt.Sprintf("GET %s", service.UpworkLoginReadyPath), func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "ok")
+	})
 	return private(mux)
 }
 

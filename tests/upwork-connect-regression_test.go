@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/sadensmol/jobseeker/internal/app"
+	"github.com/sadensmol/jobseeker/internal/service"
 	"github.com/sadensmol/jobseeker/internal/tunnel"
 	"github.com/sadensmol/jobseeker/internal/upwork"
 	"github.com/sadensmol/jobseeker/tests"
@@ -226,6 +227,16 @@ func (s *UpworkConnectRegressionSuite) TestPageScriptIsServedPrivately() {
 	s.Equal("no-store", resp.Header.Get("Cache-Control"))
 	s.Equal("no-referrer", resp.Header.Get("Referrer-Policy"))
 	s.Equal("DENY", resp.Header.Get("X-Frame-Options"))
+}
+
+func (s *UpworkConnectRegressionSuite) TestTheReadyPathAnswersWithNoLogin() {
+	bot := s.StartBot(s.loginBotData(longLoginTimeout))
+	s.serve(bot)
+
+	resp, body := s.send(http.MethodGet, fmt.Sprintf("%s%s", s.page.URL, service.UpworkLoginReadyPath), nil, nil)
+
+	s.Equal(http.StatusOK, resp.StatusCode, "the bot probes this path through a new tunnel before it posts the link")
+	s.Equal("ok", body)
 }
 
 func (s *UpworkConnectRegressionSuite) TestPlainRequestToTheStreamIsRefusedAndKeepsTheLogin() {

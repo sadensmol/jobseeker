@@ -211,3 +211,149 @@ func (s *FeedsSuite) TestCommandsAfterCloseDoNotHang() {
 func slackCommand(command, text string) slack.SlashCommand {
 	return slack.SlashCommand{Command: command, Text: text, UserID: tests.OwnerID, ChannelID: tests.ChannelID}
 }
+
+func (s *FeedsSuite) TestGigsPageWithNewsletterTrackingPartIsStoredWithoutIt() {
+	const newsletterID = "8f0c1e2d3b4a5968"
+	bot := s.StartBot(s.BotData())
+	pageURL, err := s.Feeds.SetEchoJobsPage(tests.EchoJobsPath)
+	s.Require().NoError(err)
+
+	answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s?_bhlid=%s", pageURL, newsletterID))
+
+	s.Equal(fmt.Sprintf("Added 1. %s · %s", tests.EchoJobsTitle, pageURL), answer)
+	s.Equal(fmt.Sprintf("1. %s · %s · active", tests.EchoJobsTitle, pageURL), s.Command(bot, tests.OwnerID, "list"))
+	for name, again := range map[string]string{"clean link": pageURL, "other newsletter id": fmt.Sprintf("%s?_bhlid=other", pageURL)} {
+		s.Run(name, func() {
+			s.Contains(s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", again)), alreadyText)
+		})
+	}
+}
+
+func (s *FeedsSuite) TestGigsPageGigsArePostsWithTheirLinkTitleAndDetails() {
+	page, err := tests.EchoJobsPage()
+	s.Require().NoError(err)
+
+	in := s.digestOf(tests.EchoJobsPath, tests.HTMLType, page)
+
+	got := make([]tests.ScreenPost, 0, len(in.Posts))
+	for _, p := range in.Posts {
+		got = append(got, tests.ScreenPost{URL: p.URL, Title: p.Title, Site: p.Site, Text: p.Text})
+	}
+	feeds := s.Feeds.URL()
+	s.ElementsMatch([]tests.ScreenPost{
+		{
+			URL: fmt.Sprintf("%s/go/gig/mercor-mlops-llm-performance", feeds), Title: "MLOps Engineer, LLM Performance", Site: tests.EchoJobsTitle,
+			Text: "Mercor · Remote, worldwide · $90–120/hr · For ML infra engineers with 2+ years on GPU kernels, profiling or LLM serving (vLLM, Triton, CUDA, JAX/PyTorch).",
+		},
+		{
+			URL: fmt.Sprintf("%s/go/gig/mercor-network-engineering-expert", feeds), Title: "Network Engineering & Simulation Expert", Site: tests.EchoJobsTitle,
+			Text: "Mercor · Remote · $70–90/hr · For network engineers with 5+ years of routing and switching (BGP/OSPF) who can build labs and script in Python or Ansible.",
+		},
+		{
+			URL: fmt.Sprintf("%s/go/gig/dataannotation-software-engineer", feeds), Title: "Software Engineer — AI code review", Site: tests.EchoJobsTitle,
+			Text: "DataAnnotation · Remote · Up to $150+/hr · Evaluate and improve AI-written code. Flexible hours.",
+		},
+		{
+			URL: fmt.Sprintf("%s/go/j/2e46a74e4bcc604379088f1016c47617", feeds), Title: "At-Home Video Recorder (LATAM)", Site: tests.EchoJobsTitle,
+			Text: "micro1 · other · $6/hr",
+		},
+		{
+			URL: fmt.Sprintf("%s/go/j/dc0268e386ad2cf651c6b5b8cc2ec901", feeds), Title: "Corporate Finance & Financial Modeling Expert", Site: tests.EchoJobsTitle,
+			Text: "micro1 · finance · $60–120/hr",
+		},
+		{
+			URL: fmt.Sprintf("%s/go/j/9c0481c00a136345b8bc1d35eea56efe", feeds), Title: "Clinical / Health Domain Expert", Site: tests.EchoJobsTitle,
+			Text: "micro1 · healthcare",
+		},
+		{
+			URL: fmt.Sprintf("%s/go/j/bfccf39ff62730d30a4e5fc15000c46f", feeds), Title: "Distinguished Researcher", Site: tests.EchoJobsTitle,
+			Text: "micro1 · science · $200–400/hr",
+		},
+		{
+			URL: fmt.Sprintf("%s/go/gig/alignerr-cf2885de-d419-4d5a-9ee3-cb17040e9920", feeds), Title: "Quantitative Developer (OCaml): AI Code and Financial Logic Review (P5)", Site: tests.EchoJobsTitle,
+			Text: "Alignerr · eng · $75–200/hr",
+		},
+	}, got)
+}
+
+func (s *FeedsSuite) TestGigsPageEntriesWithoutTitleOrOwnGigLinkAreSkipped() {
+	keptRole := tests.NewRole("kept-role")
+	untitledRole := tests.NewRole("untitled-role")
+	untitledRole.Title = ""
+	foreignRole := tests.NewRole("foreign-role")
+	foreignRole.Href = "https://other.example.com/go/gig/foreign-role"
+	keptGig := tests.NewGig("kept")
+	untitledGig := tests.NewGig("untitled")
+	untitledGig.Title = ""
+	blankGig := tests.NewGig("blank")
+	blankGig.Title = "   "
+	foreignGig := tests.NewGig("foreign")
+	foreignGig.Href = "https://other.example.com/go/j/foreign"
+	notAGig := tests.NewGig("not-a-gig")
+	notAGig.Href = "/jobs/not-a-gig"
+	page, err := tests.GigsPage(tests.GigsTitle,
+		[]tests.Role{untitledRole, keptRole, foreignRole},
+		[]tests.Gig{untitledGig, keptGig, blankGig, foreignGig, notAGig})
+	s.Require().NoError(err)
+
+	in := s.digestOf(tests.EchoJobsPath, tests.HTMLType, page)
+
+	s.ElementsMatch([]string{
+		fmt.Sprintf("%s/go/gig/kept-role", s.Feeds.URL()),
+		fmt.Sprintf("%s/go/j/kept", s.Feeds.URL()),
+	}, tests.ScreenURLs(in))
+}
+
+func (s *FeedsSuite) TestGigSeenBeforeIsNotStoredAgain() {
+	bot := s.StartBot(s.BotData())
+	role := tests.NewRole("picked")
+	roleInList := tests.NewGig("picked")
+	roleInList.Href = role.Href
+	roleInList.Title = "Title of the list entry"
+	first := tests.NewGig("first")
+	later := tests.NewGig("later")
+	roleURL := fmt.Sprintf("%s%s", s.Feeds.URL(), role.Href)
+	firstURL := fmt.Sprintf("%s%s", s.Feeds.URL(), first.Href)
+	laterURL := fmt.Sprintf("%s%s", s.Feeds.URL(), later.Href)
+	dayOne, err := tests.GigsPage(tests.GigsTitle, []tests.Role{role}, []tests.Gig{first, roleInList})
+	s.Require().NoError(err)
+	dayTwo, err := tests.GigsPage(tests.GigsTitle, []tests.Role{role}, []tests.Gig{later, roleInList, first})
+	s.Require().NoError(err)
+	s.Feeds.Set(tests.EchoJobsPath, tests.HTMLType, dayOne)
+	s.AddSite(bot, fmt.Sprintf("%s%s", s.Feeds.URL(), tests.EchoJobsPath))
+	s.Agents.AnswerAll(tests.ScreenJobs, tests.ScreenAnswer{Posts: []tests.Screened{tests.Kept(roleURL), tests.Kept(firstURL)}})
+	s.Agents.AnswerAll(tests.PickJobs, tests.PickAnswer{Picks: []tests.Pick{}})
+	s.RunDigest(bot, s.At(1, 11, 0))
+	day1 := s.screenInput()
+	s.Agents.ClearRuns()
+
+	s.Feeds.Set(tests.EchoJobsPath, tests.HTMLType, dayTwo)
+	s.Agents.AnswerAll(tests.ScreenJobs, tests.ScreenAnswer{Posts: []tests.Screened{tests.Kept(laterURL)}})
+	s.RunDigest(bot, s.At(2, 11, 0))
+	day2 := s.screenInput()
+
+	titles := map[string]string{}
+	for _, p := range day1.Posts {
+		titles[p.URL] = p.Title
+	}
+	s.Equal(map[string]string{roleURL: role.Title, firstURL: first.Title}, titles)
+	s.Equal([]string{laterURL}, tests.ScreenURLs(day2))
+}
+
+func (s *FeedsSuite) TestChallengedGigsSiteIsSkippedAndTheOthersArePosted() {
+	bot := s.StartBot(s.BotData())
+	working := tests.NewJob("working", s.At(1, 8, 1))
+	pageURL, err := s.Feeds.SetEchoJobsPage(tests.EchoJobsPath)
+	s.Require().NoError(err)
+	s.AddSite(bot, pageURL)
+	s.AddSite(bot, s.Feeds.SetFeed("/working.xml", "Working Board", working))
+	s.KeepAndPick(working)
+	s.Feeds.SetChallenge(tests.EchoJobsPath)
+	before := s.Feeds.Requests(tests.EchoJobsPath)
+
+	s.RunDigest(bot, s.At(1, 11, 0))
+
+	s.Greater(s.Feeds.Requests(tests.EchoJobsPath), before)
+	s.Equal([]string{working.URL}, tests.ScreenURLs(s.screenInput()))
+	s.Contains(s.PostWith(working.URL).Text, working.Title)
+}

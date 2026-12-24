@@ -357,3 +357,59 @@ func (s *FeedsSuite) TestChallengedGigsSiteIsSkippedAndTheOthersArePosted() {
 	s.Equal([]string{working.URL}, tests.ScreenURLs(s.screenInput()))
 	s.Contains(s.PostWith(working.URL).Text, working.Title)
 }
+
+func (s *FeedsSuite) TestGigsPageLinksThatAreNotGigLinksOfThePageAreNotPosted() {
+	kept := tests.NewGig("kept")
+	hrefs := []string{
+		"javascript:alert(1)",
+		"mailto:jobs@example.com",
+		"//other.example.com/go/j/protocol-relative",
+		"http://[::1",
+		"/go/gigx/1",
+		"/go/j",
+	}
+	gigs := []tests.Gig{kept}
+	for i, href := range hrefs {
+		g := tests.NewGig(fmt.Sprintf("unsafe-%d", i))
+		g.Href = href
+		gigs = append(gigs, g)
+	}
+	page, err := tests.GigsPage(tests.GigsTitle, nil, gigs)
+	s.Require().NoError(err)
+
+	in := s.digestOf(tests.EchoJobsPath, tests.HTMLType, page)
+
+	s.Equal([]string{fmt.Sprintf("%s%s", s.Feeds.URL(), kept.Href)}, tests.ScreenURLs(in))
+}
+
+func (s *FeedsSuite) TestHandPickedRoleWithoutMetaOrPayIsPostedWithItsDescription() {
+	const page = `<!DOCTYPE html><html><head><title>Bare roles</title></head><body><main>` +
+		`<a href="/go/gig/bare-role" class="market-card"><div><h3>Bare role</h3><p>Only a description.</p></div></a>` +
+		`<a href="/go/gig/no-title" class="market-card"><div><p>No title here.</p></div><div class="market-meta"><span>Mercor</span></div></a>` +
+		`</main></body></html>`
+
+	in := s.digestOf(tests.EchoJobsPath, tests.HTMLType, page)
+
+	s.Require().Len(in.Posts, 1)
+	s.Equal(fmt.Sprintf("%s/go/gig/bare-role", s.Feeds.URL()), in.Posts[0].URL)
+	s.Equal("Bare role", in.Posts[0].Title)
+	s.Equal("Only a description.", in.Posts[0].Text)
+}
+
+func (s *FeedsSuite) TestGigsPageThatBreaksLaterIsSkippedAndTheOthersArePosted() {
+	bot := s.StartBot(s.BotData())
+	working := tests.NewJob("still-working", s.At(1, 8, 1))
+	pageURL, err := s.Feeds.SetEchoJobsPage(tests.EchoJobsPath)
+	s.Require().NoError(err)
+	s.AddSite(bot, pageURL)
+	s.AddSite(bot, s.Feeds.SetFeed("/still-working.xml", "Working Board", working))
+	s.KeepAndPick(working)
+	s.Feeds.Set(tests.EchoJobsPath, tests.HTMLType, `<!DOCTYPE html><html><head><title>Broken gigs</title></head><body><script>self.__next_f.push([1,"0:{\"gigs\":\"$L5\"}\n"])</script></body></html>`)
+	before := s.Feeds.Requests(tests.EchoJobsPath)
+
+	s.RunDigest(bot, s.At(1, 11, 0))
+
+	s.Greater(s.Feeds.Requests(tests.EchoJobsPath), before)
+	s.Equal([]string{working.URL}, tests.ScreenURLs(s.screenInput()))
+	s.Contains(s.PostWith(working.URL).Text, working.Title)
+}

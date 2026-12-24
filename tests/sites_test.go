@@ -351,3 +351,26 @@ func (s *SitesSuite) TestAddRateLimitedSiteNamesOnlyTheBotChallenge() {
 	}
 	s.Equal(tests.NoSitesYet, s.Command(bot, tests.OwnerID, "list"))
 }
+
+func (s *SitesSuite) TestAddGigsPageWithBrokenDataBlockIsRefused() {
+	bot := s.StartBot(s.BotData())
+	cases := []struct {
+		name, path, script string
+	}{
+		{name: "flight chunk that is not json", path: "/broken-json", script: `<script>self.__next_f.push([1,"cut)</script>`},
+		{name: "flight chunk that is not a text", path: "/broken-chunk", script: `<script>self.__next_f.push([1,{"gigs":[]}])</script>`},
+		{name: "gigs that are not a list", path: "/broken-gigs", script: `<script>self.__next_f.push([1,"0:{\"gigs\":\"$L5\"}\n"])</script>`},
+	}
+
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			s.Feeds.Set(tc.path, tests.HTMLType, fmt.Sprintf(`<!DOCTYPE html><html><head><title>Broken gigs</title></head><body><main></main>%s</body></html>`, tc.script))
+			pageURL := fmt.Sprintf("%s%s", s.Feeds.URL(), tc.path)
+
+			answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+			s.Equal(fmt.Sprintf("Cannot add %s: no RSS or Atom feed found there.", pageURL), answer)
+		})
+	}
+	s.Equal(tests.NoSitesYet, s.Command(bot, tests.OwnerID, "list"))
+}

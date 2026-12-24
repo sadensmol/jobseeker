@@ -164,6 +164,9 @@ user. The sandbox needs user namespaces, which Docker's default seccomp profile 
 
 - `/sites list`, `/sites add <feed url>`, `/sites remove <id|url>`, `/sites pause <id|url>`,
   `/sites resume <id|url>`. Answers are visible only to you. A paused site is not read.
+- `jobseeker profile show` prints your profile. `jobseeker profile set-notes <file|->` replaces
+  your `## My notes`: your skills, stack, rates and the work you want. On the board:
+  `ssh <board> 'timeout 30 docker exec -i jobseeker jobseeker profile set-notes -' < notes.md`.
 
 ### EchoJobs AI gigs
 
@@ -177,9 +180,6 @@ digest screens at most 100 new posts a day, so most of that first batch is never
 echojobs.io sends automated readers a Vercel bot challenge (HTTP 429). While it does, `/sites add`
 answers "Cannot add <url>: the site blocks automated reading." and the daily run logs the site
 and skips it. The bot does not try to pass the challenge.
-- `jobseeker profile show` prints your profile. `jobseeker profile set-notes <file|->` replaces
-  your `## My notes`: your skills, stack, rates and the work you want. On the board:
-  `ssh <board> 'timeout 30 docker exec -i jobseeker jobseeker profile set-notes -' < notes.md`.
 
 ## Deploy
 

@@ -158,16 +158,34 @@ func (c *Client) Resolve(ctx context.Context, pageURL domain.URL) (Info, error) 
 		}
 		return Info{FeedURL: candidate, Title: strings.TrimSpace(parsed.Title), Items: len(parsed.Items)}, nil
 	}
+	page, err := readGigsPage(pageURL, body)
+	if err != nil {
+		log.Ctx(ctx).Debug().Err(err).Msgf("page %s has no usable gig list", pageURL)
+	} else if len(page.items) > 0 {
+		return Info{FeedURL: pageURL, Title: page.title, Items: len(page.items)}, nil
+	}
 	if linksUpwork {
 		return Info{}, fmt.Errorf("%s links only an Upwork feed: %w", pageURL, domain.ErrUpwork)
 	}
 	return Info{}, fmt.Errorf("cannot find a feed for %s: %w", pageURL, domain.ErrNotFound)
 }
 
+// Fetch reads the items of the feed at feedURL, or the gigs of an EchoJobs gigs page.
 func (c *Client) Fetch(ctx context.Context, feedURL domain.URL) ([]Item, error) {
-	parsed, err := c.fetchFeed(ctx, feedURL)
+	body, err := c.get(ctx, feedURL)
 	if err != nil {
 		return nil, err
+	}
+	parsed, parseErr := c.parser.Parse(bytes.NewReader(body))
+	if parseErr != nil {
+		page, err := readGigsPage(feedURL, body)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read gigs of %s: %w", feedURL, err)
+		}
+		if len(page.items) == 0 {
+			return nil, fmt.Errorf("cannot parse feed %s: %w", feedURL, parseErr)
+		}
+		return page.items, nil
 	}
 	items := make([]Item, 0, len(parsed.Items))
 	for _, entry := range parsed.Items {
@@ -224,6 +242,9 @@ func (c *Client) get(ctx context.Context, target domain.URL) ([]byte, error) {
 		return nil, fmt.Errorf("cannot get %s: %w", target, err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests && strings.EqualFold(resp.Header.Get("X-Vercel-Mitigated"), "challenge") {
+		return nil, fmt.Errorf("cannot get %s: %w", target, domain.ErrBlocked)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("cannot get %s: status %d", target, resp.StatusCode)
 	}
@@ -255,7 +276,11 @@ func plainText(markup string) string {
 			}
 		}
 	}
-	runes := []rune(strings.Join(strings.Fields(text.String()), " "))
+	return cutText(text.String())
+}
+
+func cutText(text string) string {
+	runes := []rune(strings.Join(strings.Fields(text), " "))
 	if len(runes) > maxTextRunes {
 		runes = runes[:maxTextRunes]
 	}

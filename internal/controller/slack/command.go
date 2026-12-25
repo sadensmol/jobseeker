@@ -226,6 +226,8 @@ func addAnswer(site domain.Site, err error, raw string) (string, bool) {
 		return fmt.Sprintf("Cannot add %s: use an http or https URL.", raw), true
 	case errors.Is(err, domain.ErrAlreadyExists):
 		return fmt.Sprintf("Already in the list: %s.", raw), true
+	case errors.Is(err, domain.ErrBlocked):
+		return fmt.Sprintf("Cannot add %s: the site blocks automated reading.", raw), true
 	case errors.Is(err, domain.ErrNotPublic):
 		return fmt.Sprintf("Cannot add %s: the address is not public.", raw), true
 	case errors.Is(err, domain.ErrNotFound):

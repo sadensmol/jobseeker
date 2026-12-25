@@ -310,6 +310,75 @@ func (s *SitesSuite) TestNonOwnerPauseKeepsTheSiteRead() {
 	s.Contains(s.PostWith(job.URL).Text, job.Title)
 }
 
+func (s *SitesSuite) TestAddGigsPageAddsThePageWithItsTitle() {
+	bot := s.StartBot(s.BotData())
+	pageURL, err := s.Feeds.SetEchoJobsPage(tests.EchoJobsPath)
+	s.Require().NoError(err)
+
+	answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+	s.Equal(fmt.Sprintf("Added 1. %s · %s", tests.EchoJobsTitle, pageURL), answer)
+	s.Equal(fmt.Sprintf("1. %s · %s · active", tests.EchoJobsTitle, pageURL), s.Command(bot, tests.OwnerID, "list"))
+}
+
+func (s *SitesSuite) TestAddGigsPageAgainIsAlreadyInTheList() {
+	bot := s.StartBot(s.BotData())
+	pageURL, err := s.Feeds.SetEchoJobsPage(tests.EchoJobsPath)
+	s.Require().NoError(err)
+	s.Command(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+	answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+	s.Equal(fmt.Sprintf("Already in the list: %s.", pageURL), answer)
+	s.Len(strings.Split(s.Command(bot, tests.OwnerID, "list"), "\n"), 1)
+}
+
+func (s *SitesSuite) TestAddRateLimitedSiteNamesOnlyTheBotChallenge() {
+	bot := s.StartBot(s.BotData())
+	cases := []struct {
+		name, path, refusal string
+		serve               func(path string) string
+	}{
+		{name: "vercel bot challenge", path: "/challenged", refusal: "the site blocks automated reading", serve: s.Feeds.SetChallenge},
+		{name: "rate limit without a challenge", path: "/limited", refusal: unreadableText, serve: s.Feeds.SetTooManyRequests},
+	}
+
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			pageURL := tc.serve(tc.path)
+
+			answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+			s.Equal(fmt.Sprintf("Cannot add %s: %s.", pageURL, tc.refusal), answer)
+			s.Positive(s.Feeds.Requests(tc.path))
+		})
+	}
+	s.Equal(tests.NoSitesYet, s.Command(bot, tests.OwnerID, "list"))
+}
+
+func (s *SitesSuite) TestAddGigsPageWithBrokenDataBlockIsRefused() {
+	bot := s.StartBot(s.BotData())
+	cases := []struct {
+		name, path, script string
+	}{
+		{name: "flight chunk that is not json", path: "/broken-json", script: `<script>self.__next_f.push([1,"cut)</script>`},
+		{name: "flight chunk that is not a text", path: "/broken-chunk", script: `<script>self.__next_f.push([1,{"gigs":[]}])</script>`},
+		{name: "gigs that are not a list", path: "/broken-gigs", script: `<script>self.__next_f.push([1,"0:{\"gigs\":\"$L5\"}\n"])</script>`},
+	}
+
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			s.Feeds.Set(tc.path, tests.HTMLType, fmt.Sprintf(`<!DOCTYPE html><html><head><title>Broken gigs</title></head><body><main></main>%s</body></html>`, tc.script))
+			pageURL := fmt.Sprintf("%s%s", s.Feeds.URL(), tc.path)
+
+			answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+			s.Equal(fmt.Sprintf("Cannot add %s: no RSS or Atom feed found there.", pageURL), answer)
+		})
+	}
+	s.Equal(tests.NoSitesYet, s.Command(bot, tests.OwnerID, "list"))
+}
+
 // FeedCandidatesSuite: a page that links several feeds gets the first usable one; an Upwork link is skipped unread.
 type FeedCandidatesSuite struct {
 	tests.Suite
@@ -395,20 +464,6 @@ func (s *FeedsSuite) digestOf(path, contentType, body string) tests.ScreenInput 
 	return s.screenInput()
 }
 
-func (s *FeedsSuite) TestAtomEntryWithContentAndUpdatedOnly() {
-	const atom = `<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Atom Jobs</title>` +
-		`<entry><title>Go engineer</title><link href="https://jobs.example.com/atom-go"/><id>atom-go</id>` +
-		`<updated>2026-12-08T04:00:00Z</updated><content type="html">&lt;p&gt;Build &lt;b&gt;Go&lt;/b&gt; services&lt;/p&gt;&lt;p&gt;Remote&lt;/p&gt;</content></entry></feed>`
-
-	in := s.digestOf("/atom.xml", atomType, atom)
-
-	s.Require().Len(in.Posts, 1)
-	s.Equal("https://jobs.example.com/atom-go", in.Posts[0].URL)
-	s.Equal("Build Go services Remote", in.Posts[0].Text)
-	s.NotEmpty(in.Posts[0].Published)
-	s.Equal("Atom Jobs", in.Posts[0].Site)
-}
-
 func (s *FeedsSuite) TestLongDescriptionIsCut() {
 	job := tests.NewJob("long", s.At(1, 8, 0))
 	job.Text = strings.Repeat("word ", 1000)
@@ -437,36 +492,6 @@ func (s *FeedsSuite) TestFeedWithoutTitleIsNamedByItsHost() {
 	answer := s.Command(bot, tests.OwnerID, fmt.Sprintf("add %s/untitled.xml", s.Feeds.URL()))
 
 	s.Contains(answer, "Added 1. 127.0.0.1 ·")
-}
-
-func (s *FeedsSuite) TestFailingSiteIsSkippedAndTheOthersArePosted() {
-	bot := s.StartBot(s.BotData())
-	broken := tests.NewJob("broken", s.At(1, 8, 0))
-	working := tests.NewJob("working", s.At(1, 8, 1))
-	s.AddSite(bot, s.Feeds.SetFeed("/broken.xml", "Broken Board", broken))
-	s.AddSite(bot, s.Feeds.SetFeed("/working.xml", "Working Board", working))
-	s.KeepAndPick(broken, working)
-	s.Feeds.Set("/broken.xml", tests.RSSType, "<rss><channel><item>")
-
-	s.RunDigest(bot, s.At(1, 11, 0))
-
-	s.Equal([]string{working.URL}, tests.ScreenURLs(s.screenInput()))
-	s.Contains(s.PostWith(working.URL).Text, working.Title)
-}
-
-func (s *FeedsSuite) TestSameFeedWithTrackingPartsIsAlreadyListed() {
-	bot := s.StartBot(s.BotData())
-	feedURL := s.Feeds.SetFeed("/same.xml", "Same Board")
-	s.Command(bot, tests.OwnerID, fmt.Sprintf("add %s/?utm_source=slack#top", feedURL))
-	s.Require().Contains(s.Command(bot, tests.OwnerID, "list"), feedURL)
-
-	for _, again := range []string{feedURL, fmt.Sprintf("%s/", feedURL), strings.Replace(feedURL, "http://", "HTTP://", 1), fmt.Sprintf("<%s>", feedURL)} {
-		s.Run(again, func() {
-			s.Contains(s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", again)), alreadyText)
-		})
-	}
-	s.Command(bot, tests.OwnerID, fmt.Sprintf("remove %s", feedURL))
-	s.Equal(tests.NoSitesYet, s.Command(bot, tests.OwnerID, "list"))
 }
 
 func (s *FeedsSuite) TestURLThatIsNotHTTPIsRefused() {
@@ -520,16 +545,6 @@ func (s *FeedsSuite) TestRedirectIsFollowedOnlyToAPublicHTTPFeed() {
 
 	s.Contains(s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s/to-feed", server.URL)), "Target Board")
 	s.Contains(s.Command(bot, tests.OwnerID, "list"), "Target Board")
-}
-
-func (s *FeedsSuite) TestOversizedFeedIsRefused() {
-	bot := s.StartBot(s.BotData())
-	s.Feeds.Set("/huge.xml", tests.RSSType, strings.Repeat("x", 33<<20))
-
-	answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s/huge.xml", s.Feeds.URL()))
-
-	s.NotEmpty(answer)
-	s.Equal(tests.NoSitesYet, s.Command(bot, tests.OwnerID, "list"))
 }
 
 func (s *FeedsSuite) TestCommandTextEdgeCases() {

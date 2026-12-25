@@ -422,3 +422,121 @@ func (s *UpworkTunnelSuite) TestTunnelLoginKeepsSecretsOutOfTheLogs() {
 		s.NotContains(logs, value)
 	}
 }
+
+type UpworkTunnelRegressionSuite struct {
+	tests.Suite
+	tabs    *tests.FakeUpworkTabs
+	tunnels *fakeTunnels
+	logs    *syncBuffer
+	pageOf  atomic.Pointer[http.Handler]
+}
+
+func (s *UpworkTunnelRegressionSuite) SetupTest() {
+	s.Suite.SetupTest()
+	s.logs = &syncBuffer{}
+	s.Ctx = zerolog.New(s.logs).WithContext(context.Background())
+	s.tabs = tests.NewFakeUpworkTabs()
+	s.pageOf.Store(nil)
+	s.tunnels = &fakeTunnels{baseCtx: s.Ctx, page: func(w http.ResponseWriter, r *http.Request) {
+		h := s.pageOf.Load()
+		if h == nil {
+			http.NotFound(w, r)
+			return
+		}
+		(*h).ServeHTTP(w, r)
+	}}
+}
+
+func (s *UpworkTunnelRegressionSuite) TearDownTest() {
+	s.Suite.TearDownTest()
+	s.tunnels.close()
+}
+
+func (s *UpworkTunnelRegressionSuite) startBot(delay time.Duration) *app.Bot {
+	s.tunnels.delay = delay
+	d := s.BotData()
+	d.UpworkLoginFile = filepath.Join(s.T().TempDir(), "upwork-login.json")
+	d.UpworkLoginTimeout = longLoginTimeout
+	d.NewUpworkTab = s.tabs.New
+	d.OpenUpworkTunnel = s.tunnels.open
+	bot := s.StartBot(d)
+	page := bot.UpworkLoginPage()
+	s.pageOf.Store(&page)
+	return bot
+}
+
+func (s *UpworkTunnelRegressionSuite) connect(bot *app.Bot, responseURL string) {
+	bot.SlashCommand(s.Ctx, slack.SlashCommand{
+		Command:     upworkCommand,
+		Text:        "connect",
+		UserID:      tests.OwnerID,
+		ChannelID:   tests.ChannelID,
+		ResponseURL: responseURL,
+	})
+}
+
+func (s *UpworkTunnelRegressionSuite) streamStatus(base string) int {
+	srv := s.tunnels.all()[0].server
+	transport, ok := srv.Client().Transport.(*http.Transport)
+	s.Require().True(ok)
+	dialer := websocket.Dialer{TLSClientConfig: transport.TLSClientConfig, HandshakeTimeout: connectWait}
+	header := http.Header{"Origin": {base}, "Cookie": {fmt.Sprintf("%s=qa-no-login", pageCookieName)}}
+	conn, resp, err := dialer.DialContext(s.Ctx, fmt.Sprintf("wss%s%s", strings.TrimPrefix(base, "https"), streamPath), header)
+	if err == nil {
+		s.closeConn(conn)
+	}
+	s.Require().NotNil(resp)
+	return resp.StatusCode
+}
+
+func (s *UpworkTunnelRegressionSuite) closeConn(conn *websocket.Conn) {
+	if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		s.Require().NoError(err)
+	}
+}
+
+func (s *UpworkTunnelRegressionSuite) TestStreamWithoutALoginOrWhileTheTunnelOpensIsRefused() {
+	bot := s.startBot(0)
+	base, err := s.tunnels.open(s.Ctx)
+	s.Require().NoError(err)
+
+	s.Equal(http.StatusForbidden, s.streamStatus(base), "no login")
+
+	s.tunnels.delay = slowTunnelDelay
+	s.connect(bot, s.Slack.NewResponseURL())
+
+	s.Equal(http.StatusForbidden, s.streamStatus(base), "the tunnel still opens")
+}
+
+func (s *UpworkTunnelRegressionSuite) TestLoginReplacedWhileItsTunnelOpensSendsNoLink() {
+	bot := s.startBot(slowTunnelDelay)
+	older := s.Slack.NewResponseURL()
+	newer := s.Slack.NewResponseURL()
+
+	s.connect(bot, older)
+	s.connect(bot, newer)
+
+	s.Require().Eventually(func() bool { return len(s.Slack.Replies(newer)) > 0 }, connectWait, connectPoll)
+	s.Regexp(linkPattern, s.Slack.Replies(newer)[0])
+	time.Sleep(quietWait)
+	s.Empty(s.Slack.Replies(older))
+	s.Len(s.tunnels.all(), 1)
+}
+
+func (s *UpworkTunnelRegressionSuite) TestFailedLinkReplyIsLogged() {
+	responses := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer responses.Close()
+	bot := s.startBot(0)
+
+	s.connect(bot, fmt.Sprintf("%s/response/1", responses.URL))
+
+	s.Eventually(func() bool { return strings.Contains(s.logs.String(), `"level":"error"`) }, connectWait, connectPoll)
+	s.Len(s.tunnels.all(), 1)
+	s.Empty(s.tabs.Started())
+}
+
+func TestUpworkTunnelRegressionSuite(t *testing.T) {
+	suite.Run(t, &UpworkTunnelRegressionSuite{})
+}

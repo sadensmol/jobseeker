@@ -4,6 +4,14 @@
 
 - Jobseeker reads the job sites the owner chooses once a day and posts a short digest of the best new jobs to Slack `#jobs`.
 - One Go program in Docker on an arm64 board (a Jetson), a Slack bot in Socket Mode, the official agent CLIs for the language work.
+- Jobseeker works like Blogger (one Go bot in Docker on the board, Slack Socket Mode, agent CLIs); new features copy Blogger's shape.
+- A job is posted to the channel once, by the daily digest or by the on-demand command.
+- `/jobseeker-show` posts at most 10 jobs.
+
+## Slack
+
+- Jobseeker slash commands carry the `jobseeker-` prefix (`/jobseeker-show`): Slack sends a shared command name to the app installed last; `/sites` and `/upwork` predate this rule.
+- Commands answer only the owner, privately; jobs go to the jobs channel.
 
 ## Sites
 

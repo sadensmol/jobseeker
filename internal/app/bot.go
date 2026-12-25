@@ -181,6 +181,21 @@ func NewBot(ctx context.Context, d BotData) (*Bot, error) {
 		closeDB(ctx, db)
 		return nil, err
 	}
+	digest := usecase.NewDigest(usecase.DigestData{
+		Sites:     sites,
+		Posts:     service.NewPosts(repository.NewPost(db), repository.NewScreening(db), feeds, d.Now),
+		Picks:     picks,
+		Votes:     votes,
+		Profile:   service.NewProfile(filepath.Join(d.DataDir, profileFileName), repository.NewProfileVersion(db), d.Now),
+		Runs:      runs,
+		LLM:       llm.NewRunner(backends, jobsDir, runAs),
+		Poster:    poster,
+		ChannelID: d.ChannelID,
+		Size:      d.DigestSize,
+		Rules:     domain.RateRules{HourlyOnly: d.HourlyOnly, MinHourlyRate: d.MinHourlyRate},
+		Location:  d.Location,
+		Now:       d.Now,
+	})
 	return &Bot{
 		db:          db,
 		upworkLogin: upworkLogin,
@@ -193,23 +208,10 @@ func NewBot(ctx context.Context, d BotData) (*Bot, error) {
 			OwnerID:     d.OwnerID,
 			Background:  background,
 			UpworkLogin: upworkLogin,
+			Digest:      digest,
 		}),
 		scheduler: scheduler.New(scheduler.Data{
-			Digest: usecase.NewDigest(usecase.DigestData{
-				Sites:     sites,
-				Posts:     service.NewPosts(repository.NewPost(db), repository.NewScreening(db), feeds, d.Now),
-				Picks:     picks,
-				Votes:     votes,
-				Profile:   service.NewProfile(filepath.Join(d.DataDir, profileFileName), repository.NewProfileVersion(db), d.Now),
-				Runs:      runs,
-				LLM:       llm.NewRunner(backends, jobsDir, runAs),
-				Poster:    poster,
-				ChannelID: d.ChannelID,
-				Size:      d.DigestSize,
-				Rules:     domain.RateRules{HourlyOnly: d.HourlyOnly, MinHourlyRate: d.MinHourlyRate},
-				Location:  d.Location,
-				Now:       d.Now,
-			}),
+			Digest:   digest,
 			Runs:     runs,
 			At:       at,
 			Location: d.Location,

@@ -23,6 +23,10 @@ with an updater on the board.
 - **Pick.** A second agent run ranks the rest against your profile. The bot posts a header and
   one message per pick: link, site, rate, the known client facts and one line on why it fits.
   When nothing fits, it posts "No good jobs today.". A job is posted once.
+- **On demand.** Type `/jobseeker-show` in `#jobs` for a digest now. It runs the same steps
+  and posts at most 10 picks under a "Jobs now" header. It never posts a job that a digest
+  posted before. It does not count as the day's digest: the 11:00 digest still runs. Only one
+  digest runs at a time, so a `/jobseeker-show` during a digest answers that one is running.
 - **Votes.** React with 👍 or 👎 on a pick. Before the next digest the bot rewrites the
   `## Learned` part of your profile from the votes. Your `## My notes` stay as you wrote them.
 - **Agents.** The bot starts the `claude` CLI (your Claude subscription). When it fails or answers
@@ -59,6 +63,11 @@ Use **Jobseeker** (`deploy/slack-manifest.yaml`) with `#jobs` on the board, and 
    user's commands and votes count.
 
 After a manifest change, paste the new manifest in **App Manifest** and reinstall the app.
+
+Slack command names are shared by all apps of a workspace, and Slack sends a shared name to the
+app installed last, in every channel. So every Jobseeker command carries the `jobseeker-`
+prefix, like `/jobseeker-show`. Blogger's `/show` belongs to Blogger: typed in `#jobs`, it
+reaches Blogger, not Jobseeker.
 
 ## Settings
 
@@ -162,6 +171,10 @@ user. The sandbox needs user namespaces, which Docker's default seccomp profile 
 
 ## Sites and profile
 
+- `/jobseeker-show` (owner only, in `#jobs` only) posts up to 10 current picks to the channel.
+  Text after the command is ignored. In another channel it answers "Use /jobseeker-show in
+  #jobs". When no site is active, nothing fits or no agent answers, only you get one private
+  line, and the channel gets nothing.
 - `/sites list`, `/sites add <feed url>`, `/sites remove <id|url>`, `/sites pause <id|url>`,
   `/sites resume <id|url>`. Answers are visible only to you. A paused site is not read.
 - `jobseeker profile show` prints your profile. `jobseeker profile set-notes <file|->` replaces

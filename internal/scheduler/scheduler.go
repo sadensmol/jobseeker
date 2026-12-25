@@ -6,6 +6,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/sadensmol/jobseeker/internal/domain"
 	"github.com/sadensmol/jobseeker/internal/service"
 	"github.com/sadensmol/jobseeker/internal/usecase"
 )
@@ -39,7 +40,7 @@ func (s *Scheduler) Tick(ctx context.Context) {
 	}
 	s.clockWarned = false
 
-	last, err := s.d.Runs.LastStartedAt(ctx)
+	last, err := s.d.Runs.LastStartedAt(ctx, domain.RunKindDaily)
 	if err != nil {
 		log.Ctx(ctx).Error().Err(err).Msg("scheduler cannot check the last digest")
 		return

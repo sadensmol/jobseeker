@@ -27,6 +27,7 @@ const (
 	DigestSize     = 5
 	TimeZone       = "Asia/Tbilisi"
 	SitesCommand   = "/sites"
+	ShowCommand    = "/jobseeker-show"
 	NoSitesYet     = "No sites yet. Add one with /sites add <feed url>."
 	OwnerOnly      = "Only the owner can use this bot."
 	NoGoodJobs     = "No good jobs today."
@@ -156,6 +157,28 @@ func (s *Suite) Answers(bot *app.Bot, userID, text string) string {
 	})
 	bot.Wait()
 	return strings.TrimSpace(strings.Join(s.Slack.Replies(responseURL), "\n"))
+}
+
+// StartShow sends /jobseeker-show from the user in the channel and returns the raw ack text and the response URL; the run may still go on.
+func (s *Suite) StartShow(bot *app.Bot, userID, channelID, text string) (string, string) {
+	responseURL := s.Slack.NewResponseURL()
+	ack := bot.SlashCommand(s.Ctx, slack.SlashCommand{
+		Command:     ShowCommand,
+		Text:        text,
+		UserID:      userID,
+		ChannelID:   channelID,
+		ResponseURL: responseURL,
+	})
+	ackText, ok := ack["text"].(string)
+	s.Require().True(ok, "ack without a text: %v", ack)
+	return ackText, responseURL
+}
+
+// Show runs /jobseeker-show from the user in the channel to its end and returns the raw ack text and the later answers.
+func (s *Suite) Show(bot *app.Bot, userID, channelID string) (string, []string) {
+	ack, responseURL := s.StartShow(bot, userID, channelID, "")
+	bot.Wait()
+	return ack, s.Slack.Replies(responseURL)
 }
 
 // AddSite adds the site as the owner and checks that the list shows it.

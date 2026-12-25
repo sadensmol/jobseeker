@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog/log"
@@ -19,6 +20,7 @@ const (
 	maxScreened     = 100
 	maxCandidates   = 50
 	updateVotes     = 50
+	showSize        = 10
 	headerDateForm  = "Mon, 2 Jan"
 	upReaction      = "+1"
 	downReaction    = "-1"
@@ -43,69 +45,124 @@ type DigestData struct {
 	Now       func() time.Time
 }
 
+// DigestResult is what a digest did when it did not fail.
+type DigestResult string
+
+const (
+	DigestPosted       DigestResult = "posted"
+	DigestNoActiveSite DigestResult = "no active site"
+	DigestNoGoodJobs   DigestResult = "no good jobs"
+)
+
+// Digest runs one digest at a time: two runs at once could pick the same post.
 type Digest struct {
-	d DigestData
+	d       DigestData
+	running sync.Mutex
 }
 
 func NewDigest(d DigestData) *Digest {
 	return &Digest{d: d}
 }
 
-// Run makes the day's digest and records the run, so the scheduler runs it once a day.
+// Run makes the day's digest and records the run, so the scheduler runs it once a day. It waits for a running digest.
 func (g *Digest) Run(ctx context.Context) error {
-	runID, err := g.d.Runs.Start(ctx)
+	g.running.Lock()
+	defer g.running.Unlock()
+
+	result, err := g.recorded(ctx, domain.RunKindDaily)
 	if err != nil {
+		g.failed(ctx, err)
 		return err
 	}
-	runErr := g.digest(ctx, runID)
+	switch result {
+	case DigestNoGoodJobs:
+		return g.noGoodJobs(ctx)
+	case DigestNoActiveSite:
+		log.Ctx(ctx).Info().Msg("daily digest: no active site, nothing to post")
+	case DigestPosted:
+	}
+	return nil
+}
+
+// Show is an on-demand digest that holds the digest lock from BeginShow until Run ends.
+type Show struct {
+	digest *Digest
+}
+
+// BeginShow returns false while a digest runs; otherwise the caller must Run the show to free the digest.
+func (g *Digest) BeginShow() (*Show, bool) {
+	if !g.running.TryLock() {
+		return nil, false
+	}
+	return &Show{digest: g}, true
+}
+
+// Run posts up to 10 picks to the channel; every outcome without picks is left to the caller.
+func (s *Show) Run(ctx context.Context) (DigestResult, error) {
+	defer s.digest.running.Unlock()
+	return s.digest.recorded(ctx, domain.RunKindShow)
+}
+
+func (g *Digest) recorded(ctx context.Context, kind domain.RunKind) (DigestResult, error) {
+	runID, err := g.d.Runs.Start(ctx, kind)
+	if err != nil {
+		return "", err
+	}
+	result, runErr := g.digest(ctx, kind, runID)
 	status := domain.RunDone
 	if runErr != nil {
 		status = domain.RunFailed
 	}
 	if err := g.d.Runs.Finish(ctx, runID, status); err != nil {
-		log.Ctx(ctx).Error().Err(err).Msgf("cannot record the end of digest run %d", runID)
+		log.Ctx(ctx).Error().Err(err).Msgf("cannot record the end of %s digest run %d", kind, runID)
 	}
 	if runErr != nil {
-		return fmt.Errorf("digest run %d failed: %w", runID, runErr)
+		return "", fmt.Errorf("%s digest run %d failed: %w", kind, runID, runErr)
 	}
-	return nil
+	return result, nil
 }
 
-func (g *Digest) digest(ctx context.Context, runID domain.RunID) error {
+func (g *Digest) digest(ctx context.Context, kind domain.RunKind, runID domain.RunID) (DigestResult, error) {
 	sites, err := g.d.Sites.ListActive(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(sites) == 0 {
-		log.Ctx(ctx).Info().Msgf("digest run %d: no active site, nothing to post", runID)
-		return nil
+		return DigestNoActiveSite, nil
 	}
 	g.d.Posts.FetchNew(ctx, sites)
 
 	profile, err := g.learnedProfile(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	since := g.d.Now().Add(-candidateWindow)
 	if err := g.screen(ctx, profile, since); err != nil {
-		return g.failed(ctx, err)
+		return "", err
 	}
 
 	candidates, err := g.candidates(ctx, since)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(candidates) == 0 {
-		return g.noGoodJobs(ctx)
+		return DigestNoGoodJobs, nil
 	}
-	picks, err := g.d.LLM.PickJobs(ctx, profile, candidates, g.d.Size)
+	size := g.d.Size
+	if kind == domain.RunKindShow {
+		size = showSize
+	}
+	picks, err := g.d.LLM.PickJobs(ctx, profile, candidates, size)
 	if err != nil {
-		return g.failed(ctx, fmt.Errorf("cannot pick jobs: %w", err))
+		return "", fmt.Errorf("cannot pick jobs: %w", err)
 	}
 	if len(picks) == 0 {
-		return g.noGoodJobs(ctx)
+		return DigestNoGoodJobs, nil
 	}
-	return g.post(ctx, runID, candidates, picks)
+	if err := g.post(ctx, kind, runID, candidates, picks); err != nil {
+		return "", err
+	}
+	return DigestPosted, nil
 }
 
 func (g *Digest) screen(ctx context.Context, profile domain.Profile, since time.Time) error {
@@ -187,12 +244,12 @@ func (g *Digest) currentProfile(ctx context.Context) (domain.Profile, error) {
 	return profile, nil
 }
 
-func (g *Digest) post(ctx context.Context, runID domain.RunID, candidates []domain.Candidate, picks []domain.Pick) error {
+func (g *Digest) post(ctx context.Context, kind domain.RunKind, runID domain.RunID, candidates []domain.Candidate, picks []domain.Pick) error {
 	byURL := make(map[domain.URL]domain.Candidate, len(candidates))
 	for _, c := range candidates {
 		byURL[c.Post.URL] = c
 	}
-	if _, err := g.d.Poster.Text(ctx, g.header(len(picks))); err != nil {
+	if _, err := g.d.Poster.Text(ctx, g.header(kind, len(picks))); err != nil {
 		return err
 	}
 	for _, pick := range picks {
@@ -216,14 +273,17 @@ func (g *Digest) post(ctx context.Context, runID domain.RunID, candidates []doma
 			}
 		}
 	}
-	log.Ctx(ctx).Info().Msgf("digest run %d posted %d picks", runID, len(picks))
+	log.Ctx(ctx).Info().Msgf("%s digest run %d posted %d picks", kind, runID, len(picks))
 	return nil
 }
 
-func (g *Digest) header(picks int) string {
+func (g *Digest) header(kind domain.RunKind, picks int) string {
 	noun := "picks"
 	if picks == 1 {
 		noun = "pick"
+	}
+	if kind == domain.RunKindShow {
+		return fmt.Sprintf("Jobs now: %d %s", picks, noun)
 	}
 	return fmt.Sprintf("Jobs for %s: %d %s", g.d.Now().In(g.d.Location).Format(headerDateForm), picks, noun)
 }
@@ -234,11 +294,10 @@ func (g *Digest) noGoodJobs(ctx context.Context) error {
 }
 
 // failed tells the channel when no agent could answer; the error goes to the run and the log.
-func (g *Digest) failed(ctx context.Context, err error) error {
+func (g *Digest) failed(ctx context.Context, err error) {
 	if errors.Is(err, llm.ErrAllBackendsFailed) {
 		if _, postErr := g.d.Poster.Text(ctx, digestFailedText); postErr != nil {
 			log.Ctx(ctx).Error().Err(postErr).Msg("cannot tell the channel that the digest failed")
 		}
 	}
-	return err
 }

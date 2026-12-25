@@ -12,8 +12,10 @@ import (
 	"github.com/slack-go/slack"
 
 	"github.com/sadensmol/jobseeker/internal/domain"
+	"github.com/sadensmol/jobseeker/internal/llm"
 	"github.com/sadensmol/jobseeker/internal/service"
 	"github.com/sadensmol/jobseeker/internal/slackpost"
+	"github.com/sadensmol/jobseeker/internal/usecase"
 )
 
 const (
@@ -29,6 +31,13 @@ const (
 	upworkUsage   = "/upwork connect"
 	upworkOffText = "The Upwork login page is off: set JOBSEEKER_CLOUDFLARED or JOBSEEKER_UPWORK_LOGIN_URL on the board."
 	onItsWayText  = "Opening a private Upwork login link. It comes here in a minute."
+
+	showCommand      = "/jobseeker-show"
+	showStartedText  = "Looking for jobs now. The picks come here."
+	showBusyText     = "A job digest is running now. Its picks come here."
+	noActiveSiteText = "No active sites. Add one with /sites add <feed url>."
+	noGoodJobsText   = "No good jobs right now."
+	noAgentText      = "Job digest failed: no agent could answer. See the logs."
 )
 
 type SitesCommand struct{ Action, Arg string }
@@ -68,6 +77,7 @@ type HandlerData struct {
 	OwnerID     string
 	Background  context.Context      // the bot's context, for the answers sent after the ack
 	UpworkLogin *service.UpworkLogin // nil: the Upwork login page is off
+	Digest      *usecase.Digest
 }
 
 type Handler struct {
@@ -79,24 +89,78 @@ func NewHandler(d HandlerData) *Handler {
 	return &Handler{d: d}
 }
 
-// SlashCommand returns the ack payload at once; an add answers later through the response url.
+// SlashCommand returns the ack payload at once; an add or a show answers later through the response url.
 func (h *Handler) SlashCommand(ctx context.Context, cmd slack.SlashCommand) map[string]any {
-	return map[string]any{"response_type": slack.ResponseTypeEphemeral, "text": slackpost.Escape(h.answer(ctx, cmd))}
+	return map[string]any{"response_type": slack.ResponseTypeEphemeral, "text": h.answer(ctx, cmd)}
 }
 
+// answer returns Slack markup: only the show answer links a channel, so every other answer is escaped here.
 func (h *Handler) answer(ctx context.Context, cmd slack.SlashCommand) string {
 	if cmd.UserID != h.d.OwnerID {
 		log.Ctx(ctx).Info().Msgf("refused %s from user %s", cmd.Command, cmd.UserID)
-		return ownerOnlyText
+		return slackpost.Escape(ownerOnlyText)
 	}
 	switch cmd.Command {
 	case sitesCommand:
-		return h.sites(ctx, cmd)
+		return slackpost.Escape(h.sites(ctx, cmd))
 	case upworkCommand:
-		return h.upwork(ctx, cmd)
+		return slackpost.Escape(h.upwork(ctx, cmd))
+	case showCommand:
+		return h.show(ctx, cmd)
 	}
 	log.Ctx(ctx).Warn().Msgf("unknown slash command %s", cmd.Command)
-	return fmt.Sprintf("Unknown command %s.", cmd.Command)
+	return slackpost.Escape(fmt.Sprintf("Unknown command %s.", cmd.Command))
+}
+
+// show starts an on-demand digest in the jobs channel and ignores any text after the command.
+func (h *Handler) show(ctx context.Context, cmd slack.SlashCommand) string {
+	if cmd.ChannelID != h.d.ChannelID {
+		return fmt.Sprintf("Use %s in <#%s>.", showCommand, h.d.ChannelID)
+	}
+	run, ok := h.d.Digest.BeginShow()
+	if !ok {
+		log.Ctx(ctx).Info().Msgf("%s from %s: a digest is running", showCommand, cmd.UserID)
+		return slackpost.Escape(showBusyText)
+	}
+	h.showLater(run, cmd.UserID, cmd.ResponseURL)
+	return slackpost.Escape(showStartedText)
+}
+
+func (h *Handler) showLater(run *usecase.Show, userID, responseURL string) {
+	h.pending.Go(func() {
+		ctx := h.d.Background
+		result, err := run.Run(ctx)
+		if err != nil {
+			log.Ctx(ctx).Error().Err(err).Msgf("%s from %s failed", showCommand, userID)
+		} else {
+			log.Ctx(ctx).Info().Msgf("%s from %s: %s", showCommand, userID, result)
+		}
+		text := showAnswer(result, err)
+		if text == "" {
+			return
+		}
+		if err := h.d.Poster.Reply(ctx, responseURL, text); err != nil {
+			log.Ctx(ctx).Error().Err(err).Msgf("cannot answer %s", showCommand)
+		}
+	})
+}
+
+// showAnswer is empty when the picks are in the channel.
+func showAnswer(result usecase.DigestResult, err error) string {
+	switch {
+	case errors.Is(err, llm.ErrAllBackendsFailed):
+		return noAgentText
+	case err != nil:
+		return failedText
+	}
+	switch result {
+	case usecase.DigestNoActiveSite:
+		return noActiveSiteText
+	case usecase.DigestNoGoodJobs:
+		return noGoodJobsText
+	case usecase.DigestPosted:
+	}
+	return ""
 }
 
 func (h *Handler) sites(ctx context.Context, cmd slack.SlashCommand) string {
@@ -189,7 +253,7 @@ func (h *Handler) change(ctx context.Context, c SitesCommand) string {
 	return fmt.Sprintf("%s %d. %s.", done, site.ID, site.Title)
 }
 
-// Wait returns when every /sites add started so far has answered.
+// Wait returns when every /sites add and show started so far has answered.
 func (h *Handler) Wait() {
 	h.pending.Wait()
 }

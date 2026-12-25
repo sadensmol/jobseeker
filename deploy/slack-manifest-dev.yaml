@@ -12,6 +12,9 @@ features:
       description: Connect Upwork
       usage_hint: "connect"
       should_escape: false
+    - command: /jobseeker-show
+      description: Show up to 10 current jobs now
+      should_escape: false
 oauth_config:
   scopes:
     bot: [chat:write, commands, reactions:read, reactions:write]

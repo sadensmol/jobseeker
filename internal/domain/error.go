@@ -9,4 +9,5 @@ var (
 	ErrNotPublic     = errors.New("address is not public")
 	ErrUpwork        = errors.New("upwork is not supported")
 	ErrBadURL        = errors.New("not an http or https url")
+	ErrBlocked       = errors.New("site blocks automated reading")
 )

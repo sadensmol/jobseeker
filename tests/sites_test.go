@@ -305,3 +305,72 @@ func (s *SitesSuite) TestNonOwnerPauseKeepsTheSiteRead() {
 
 	s.Contains(s.PostWith(job.URL).Text, job.Title)
 }
+
+func (s *SitesSuite) TestAddGigsPageAddsThePageWithItsTitle() {
+	bot := s.StartBot(s.BotData())
+	pageURL, err := s.Feeds.SetEchoJobsPage(tests.EchoJobsPath)
+	s.Require().NoError(err)
+
+	answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+	s.Equal(fmt.Sprintf("Added 1. %s · %s", tests.EchoJobsTitle, pageURL), answer)
+	s.Equal(fmt.Sprintf("1. %s · %s · active", tests.EchoJobsTitle, pageURL), s.Command(bot, tests.OwnerID, "list"))
+}
+
+func (s *SitesSuite) TestAddGigsPageAgainIsAlreadyInTheList() {
+	bot := s.StartBot(s.BotData())
+	pageURL, err := s.Feeds.SetEchoJobsPage(tests.EchoJobsPath)
+	s.Require().NoError(err)
+	s.Command(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+	answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+	s.Equal(fmt.Sprintf("Already in the list: %s.", pageURL), answer)
+	s.Len(strings.Split(s.Command(bot, tests.OwnerID, "list"), "\n"), 1)
+}
+
+func (s *SitesSuite) TestAddRateLimitedSiteNamesOnlyTheBotChallenge() {
+	bot := s.StartBot(s.BotData())
+	cases := []struct {
+		name, path, refusal string
+		serve               func(path string) string
+	}{
+		{name: "vercel bot challenge", path: "/challenged", refusal: "the site blocks automated reading", serve: s.Feeds.SetChallenge},
+		{name: "rate limit without a challenge", path: "/limited", refusal: unreadableText, serve: s.Feeds.SetTooManyRequests},
+	}
+
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			pageURL := tc.serve(tc.path)
+
+			answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+			s.Equal(fmt.Sprintf("Cannot add %s: %s.", pageURL, tc.refusal), answer)
+			s.Positive(s.Feeds.Requests(tc.path))
+		})
+	}
+	s.Equal(tests.NoSitesYet, s.Command(bot, tests.OwnerID, "list"))
+}
+
+func (s *SitesSuite) TestAddGigsPageWithBrokenDataBlockIsRefused() {
+	bot := s.StartBot(s.BotData())
+	cases := []struct {
+		name, path, script string
+	}{
+		{name: "flight chunk that is not json", path: "/broken-json", script: `<script>self.__next_f.push([1,"cut)</script>`},
+		{name: "flight chunk that is not a text", path: "/broken-chunk", script: `<script>self.__next_f.push([1,{"gigs":[]}])</script>`},
+		{name: "gigs that are not a list", path: "/broken-gigs", script: `<script>self.__next_f.push([1,"0:{\"gigs\":\"$L5\"}\n"])</script>`},
+	}
+
+	for _, tc := range cases {
+		s.Run(tc.name, func() {
+			s.Feeds.Set(tc.path, tests.HTMLType, fmt.Sprintf(`<!DOCTYPE html><html><head><title>Broken gigs</title></head><body><main></main>%s</body></html>`, tc.script))
+			pageURL := fmt.Sprintf("%s%s", s.Feeds.URL(), tc.path)
+
+			answer := s.Answers(bot, tests.OwnerID, fmt.Sprintf("add %s", pageURL))
+
+			s.Equal(fmt.Sprintf("Cannot add %s: no RSS or Atom feed found there.", pageURL), answer)
+		})
+	}
+	s.Equal(tests.NoSitesYet, s.Command(bot, tests.OwnerID, "list"))
+}

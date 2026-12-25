@@ -3,6 +3,7 @@ package tunnel_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -132,4 +133,86 @@ func TestOpenFailsWhenTheProgramIsMissing(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Empty(t, address)
+}
+
+const (
+	qaTunnelAddress = "https://qa-regression-name.trycloudflare.com"
+	tunnelOrigin    = "http://127.0.0.1:8081"
+	tunnelWait      = 10 * time.Second
+)
+
+func fakeTunnelProgram(t *testing.T, body string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "cloudflared")
+	s := fmt.Sprintf("#!/bin/sh\n%s\n", body)
+	if err := os.WriteFile(bin, []byte(s), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func TestTunnelOpenIgnoresOutputAfterTheAddress(t *testing.T) {
+	bin := fakeTunnelProgram(t, fmt.Sprintf("echo 'INF |  %s  |' >&2\necho 'INF Registered tunnel connection' >&2\necho 'INF Updated to new configuration' >&2\nexec /bin/sleep 600", qaTunnelAddress))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	address, err := tunnel.Open(ctx, tunnel.OpenData{Bin: bin, Origin: tunnelOrigin, Wait: tunnelWait})
+
+	if err != nil || address != qaTunnelAddress {
+		t.Fatalf("want %s, got %q and %v", qaTunnelAddress, address, err)
+	}
+}
+
+func TestTunnelOpenThatExitsWithoutAnAddressShowsTheLastLines(t *testing.T) {
+	bin := fakeTunnelProgram(t, "for n in 1 2 3 4 5 6 7; do echo \"ERR line $n\" >&2; done\nexit 0")
+
+	address, err := tunnel.Open(context.Background(), tunnel.OpenData{Bin: bin, Origin: tunnelOrigin, Wait: tunnelWait})
+
+	if err == nil || address != "" {
+		t.Fatalf("want an error, got %q and %v", address, err)
+	}
+	for _, want := range []string{"line 3", "line 7"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the error %q lacks %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "line 2") {
+		t.Errorf("the error %q keeps more than the last 5 lines", err)
+	}
+}
+
+func TestTunnelOpenStopsWaitingWhenTheContextEnds(t *testing.T) {
+	bin := fakeTunnelProgram(t, "exec /bin/sleep 600")
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	started := time.Now()
+
+	_, err := tunnel.Open(ctx, tunnel.OpenData{Bin: bin, Origin: tunnelOrigin, Wait: tunnelWait})
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("want context.Canceled, got %v", err)
+	}
+	if time.Since(started) >= tunnelWait {
+		t.Errorf("Open waited %s after the context ended", time.Since(started))
+	}
+}
+
+func TestTunnelGetsTheTempFolderAsHomeWithoutAHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	bin := fakeTunnelProgram(t, fmt.Sprintf("printf '%%s' \"$HOME\" > \"${0%%/*}/home\"\necho 'INF %s' >&2\nexec /bin/sleep 600", qaTunnelAddress))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	_, err := tunnel.Open(ctx, tunnel.OpenData{Bin: bin, Origin: tunnelOrigin, Wait: tunnelWait})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := os.ReadFile(filepath.Join(filepath.Dir(bin), "home"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(home) != os.TempDir() {
+		t.Errorf("want HOME %s, got %q", os.TempDir(), home)
+	}
 }

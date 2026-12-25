@@ -49,7 +49,7 @@ func ParseURL(raw string) (URL, error) {
 
 	query := u.Query()
 	for key := range query {
-		if strings.HasPrefix(key, "utm_") || key == "fbclid" || key == "gclid" || key == "ref" {
+		if strings.HasPrefix(key, "utm_") || key == "fbclid" || key == "gclid" || key == "ref" || key == "_bhlid" {
 			query.Del(key)
 		}
 	}

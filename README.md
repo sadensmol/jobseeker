@@ -9,7 +9,8 @@ with an updater on the board.
 ## How it works
 
 - **Sites.** A site is a public RSS or Atom feed of job posts, or a page that links one. You manage
-  the list with `/sites`. The bot never logs in to a site.
+  the list with `/sites`. The bot never logs in to a site. One page without a feed is also a
+  site: the EchoJobs AI gigs page (section *EchoJobs AI gigs*).
 - **Daily run.** At `JOBSEEKER_DIGEST_TIME` in `JOBSEEKER_TIME_ZONE` the bot reads every active
   site and keeps the posts it has never seen. When the bot was off at that time, it posts the
   digest when it starts later that day. One digest a day, at most.
@@ -179,6 +180,19 @@ user. The sandbox needs user namespaces, which Docker's default seccomp profile 
 - `jobseeker profile show` prints your profile. `jobseeker profile set-notes <file|->` replaces
   your `## My notes`: your skills, stack, rates and the work you want. On the board:
   `ssh <board> 'timeout 30 docker exec -i jobseeker jobseeker profile set-notes -' < notes.md`.
+
+### EchoJobs AI gigs
+
+`/sites add https://echojobs.io/ai-gigs` adds the EchoJobs list of paid AI gigs, a page with no
+feed. The bot reads the hand-picked roles at the top of the page and the full list of gigs that
+the page carries in its built-in data, not only the rows it shows. Each gig is one post: its
+EchoJobs link, its title, and the company, the field or place, the pay and, for a hand-picked
+role, its description. A gig has no date. The first read brings about a thousand gigs, and the
+digest screens at most 100 new posts a day, so most of that first batch is never screened.
+
+echojobs.io sends automated readers a Vercel bot challenge (HTTP 429). While it does, `/sites add`
+answers "Cannot add <url>: the site blocks automated reading." and the daily run logs the site
+and skips it. The bot does not try to pass the challenge.
 
 ## Deploy
 
